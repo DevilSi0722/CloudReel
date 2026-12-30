@@ -41,7 +41,7 @@ function attachIdentity(item, entry) {
 export function applyTraktProgress(items, {playback, watchedMovies = null, watchedShows = null, watching = undefined}, {activeItemId = null, now = Date.now()} = {}) {
   let positions = 0, watched = 0, watchingItem = null;
   for (const item of items) {
-    if (item.id === activeItemId || item.watchState?.pending) continue;
+    if (item.variety?.shared || item.id === activeItemId || item.watchState?.pending) continue;
     const candidates = playback.filter(entry => matchesTraktEntry(item, entry) && Number.isFinite(entry.progress) && entry.progress >= 0 && entry.progress <= 100 && time(entry.paused_at));
     const paused = candidates.sort((a, b) => time(b.paused_at) - time(a.paused_at))[0];
     if (paused) {attachIdentity(item, paused); positions++;}

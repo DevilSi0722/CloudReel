@@ -23,14 +23,8 @@ export function transferReceipt(data) {
   });
 }
 
-export async function organizeSavedCopies(job,web,checkAccount,save=()=>{}) {
-  const identities=[],counts={renamed:0,unchanged:0,skipped:0,failed:0};
-  if(!job.naming)return {identities,counts};
-  await checkAccount();
-  const target=await web.fileInfo(job.targetFsId);
-  if(Number(target.isdir)!==1)throw new Error('保存目录不可用。');
-  job.target=target.path;
-  const before=new Set(job.naming.beforeIds),top=await directoryFiles(web,target.path),roots=[];
+function savedRoots(job,top) {
+  const before=new Set(job.naming.beforeIds),roots=[];
   for(const source of job.naming.roots) {
     const receipts=(job.copyReceipt||[]).filter(value=>value.sourceId===source.fs_id||value.sourcePath===source.path);
     const eligible=top.filter(file=>!before.has(String(file.fs_id))&&Number(file.isdir)===source.isdir&&(source.isdir||Number(file.size)===Number(source.size)));
@@ -38,13 +32,33 @@ export async function organizeSavedCopies(job,web,checkAccount,save=()=>{}) {
     // match is safe; ambiguous copies remain untouched rather than guessing.
     const candidates=eligible.filter(file=>receipts.some(value=>value.fsId===String(file.fs_id)));
     const exact=eligible.filter(file=>file.server_filename===source.server_filename);
-    const file=candidates.length===1?candidates[0]:!receipts.length&&exact.length===1?exact[0]:null;
+    const remembered=job.naming.copies?.find(value=>value.sourceId===source.fs_id);
+    const known=remembered&&eligible.find(value=>String(value.fs_id)===remembered.fsId);
+    const file=known ?? (candidates.length===1?candidates[0]:!receipts.length&&exact.length===1?exact[0]:null);
     if(file&&!roots.some(value=>value.destination.fs_id===file.fs_id))roots.push({source,destination:file});
+  }
+  return roots;
+}
+
+export async function organizeSavedCopies(job,web,checkAccount,save=()=>{}) {
+  const identities=[],counts={renamed:0,unchanged:0,skipped:0,failed:0};
+  if(!job.naming)return {identities,counts};
+  await checkAccount();
+  const target=await web.fileInfo(job.targetFsId);
+  if(Number(target.isdir)!==1)throw new Error('保存目录不可用。');
+  job.target=target.path;
+  const top=await directoryFiles(web,target.path);
+  const roots=savedRoots(job,top);
+  if(job.scoped){
+    // Persist confirmed copy IDs before any rename changes their names.
+    if(roots.length!==job.naming.roots.length)throw new Error('网盘暂未确认全部副本，请检查保存状态。');
+    job.naming.copies=roots.map(({source,destination})=>({sourceId:source.fs_id,fsId:String(destination.fs_id)}));
+    save();
   }
   const siblings=new Map(),listings=new Map([[target.path,top]]);
   const listing=async directory=>{if(!listings.has(directory))listings.set(directory,await directoryFiles(web,directory));return listings.get(directory);};
   for(const plan of job.naming.plan) {
-    if(plan.reason){counts.skipped++;continue;}
+    if(plan.reason && !plan.deferred){counts.skipped++;continue;}
     try {
       if(job.cancelled)throw new Error('任务已停止');
       await checkAccount();
@@ -61,6 +75,12 @@ export async function organizeSavedCopies(job,web,checkAccount,save=()=>{}) {
         record={sourceId:plan.sourceId,fsId:String(file.fs_id),originalPath:file.path};job.naming.results.push(record);save();
       }
       if(Number(file.isdir)||!inside(file.path,target.path)||Number(file.size)!==Number(plan.size))throw new Error('已保存文件信息变化');
+      if(plan.deferred){
+        counts.skipped++;
+        // A later match may rename only this exact, unchanged transferred copy.
+        identities.push({fsId:record.fsId,...plan.deferred,deferredName:{account:job.account,path:file.path,size:Number(file.size)}});
+        continue;
+      }
       const directory=path.posix.dirname(file.path);
       if(!siblings.has(directory))siblings.set(directory,(await listing(directory)).map(value=>value.server_filename));
       const video=plan.videoSourceId&&job.naming.results.find(value=>value.sourceId===plan.videoSourceId&&value.complete);

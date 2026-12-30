@@ -18,6 +18,7 @@ function cleanIds(ids) {
 }
 
 export function watchTarget(item) {
+  if(item.variety?.shared)return null;
   const ids = cleanIds(item.metadata?.ids);
   if (ids.trakt) return {kind: item.kind, ids};
   const catalogIds = item.catalog?.source === 'tmdb' ? cleanIds({tmdb: item.catalog.id}) : cleanIds({imdb: item.catalog?.imdb});

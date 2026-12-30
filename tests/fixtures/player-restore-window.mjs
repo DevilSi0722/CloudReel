@@ -14,7 +14,9 @@ fs.writeFileSync(path.join(directory,'electron/preload.cjs'),'');
 const wait = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let parent, overlay, host;
 app.whenReady().then(async()=>{
-  parent = new BrowserWindow({show:false,width:980,height:680});
+  // The video starts at y=38. Reserve the full client area regardless of
+  // Windows caption, menu and DPI settings so the 960x600 layout fits.
+  parent = new BrowserWindow({show:false,width:980,height:680,useContentSize:true});
   await parent.loadURL('data:text/html,<!doctype html><html><body>Hidden test</body></html>');
   // Pretend the test owner is on screen for lifecycle logic only. Suppress
   // showInactive below: no test window is ever made visible on the desktop.

@@ -1,3 +1,4 @@
+import {isVarietyName, varietyIdentity, matchBroadcast} from './variety.mjs';
 import path from 'node:path';
 import {isVideo} from './media.mjs';
 import {baseSeriesTitle,normalizeTitle} from './identification.mjs';
@@ -12,10 +13,12 @@ export function discoveryWork(snapshot) {
   const text=String(snapshot.facts||snapshot.text||'').slice(0,6000);
   const season=namedSeason(heading),episodes=Number(text.match(/集数\s*[:：]\s*(\d+)/)?.[1])||undefined;
   const year=Number(text.match(/(?:首播|上映日期|上映时间)\s*[:：]\s*((?:19|20)\d{2})/)?.[1])||undefined;
-  const kind=season!==undefined||episodes>1?'episode':'movie';
+  const variety=/(?:类型|分類|分类)\s*[:：][^：:]{0,90}(?:综艺|綜藝|真人秀|脱口秀)|期数\s*[:：]\s*\d+/.test(text);
+  const seriesPremiere=/首播\s*[:：]/.test(text) && !/上映(?:日期|时间)\s*[:：]/.test(text);
+  const kind=variety||season!==undefined||episodes>1||seriesPremiere?'episode':'movie';
   const title=kind==='episode'?baseSeriesTitle(local):local;
   const original=heading.startsWith(local)?heading.slice(local.length).trim():'';
-  return {title:safeName(title),originalTitle:kind==='episode'?baseSeriesTitle(original):original,kind,year,season:kind==='episode'?season:undefined,episodeCount:episodes};
+  return {...(variety?{variety:true}:{}),title:safeName(title),originalTitle:kind==='episode'?baseSeriesTitle(original):original,kind,year,season:kind==='episode'?season:undefined,episodeCount:episodes};
 }
 
 const excluded=file=>/(?:^|[\/ ._\[（(-])(?:sample|trailer|teaser|extras?|featurettes?|花絮|预告(?:片)?|特典|采访|制作特辑)(?=$|[\/ ._\]）)-])/i.test(file.path);
@@ -31,23 +34,49 @@ const subtitle=/\.(?:srt|ass|ssa|vtt|sub|idx)$/i;
 
 // A plan never invents episode numbers from list order. Only the transferred
 // copy is renamed; paths here identify files in the public share, not the user library.
-export function namingPlan(files,work,{season}={}) {
+export function varietyStem(title,item) {
+  const {variety:v,season,episode}=item;
+  if(!Number.isInteger(episode) || episode<1 || !Number.isInteger(season) || season<0 || season>99 || episode>9999)return;
+  const code='S'+String(season).padStart(2,'0')+'E'+String(episode).padStart(2,'0');
+  const label=(v.issue?'第'+v.issue+'期':'')+(v.part||'')+(v.edition==='正片'?'':v.edition);
+  return [title,code,season===0&&v.season?'第'+v.season+'季':'',v.shared&&v.part&&!v.part.startsWith('Part')?'Part'+({上:1,中:2,下:3})[v.part]:'',label,v.date].filter(Boolean).join('.');
+}
+
+export function namingPlan(files,work,{season,rows=[]}={}) {
   if(season!==undefined&&!saneNumber(season,0,99))throw new Error('季数需要在 0 至 99 之间。');
   const title=safeName(work?.title),plans=[];
   const supported=title&&['movie','episode'].includes(work?.kind);
   const videos=files.filter(file=>!file.isdir&&isVideo(file.server_filename)),features=videos.filter(file=>!excluded(file));
   for(const file of videos) {
-    let identity=null,reason='';
+    let identity=null,reason='',deferred;
     if(!supported)reason='缺少作品信息';
+    else if(work.variety || isVarietyName(file.server_filename)) {
+      const item=varietyIdentity(file,title,season??work.season);
+      const match=matchBroadcast(item,rows);
+      if (work.season && item.variety.season && item.variety.season!==work.season) reason='季数与所选作品不符，保留原名';
+      else if(!match && item.episode && rows.length) reason='节目编号和播出资料不一致，保留原名';
+      else if(!match && !item.episode) {
+        reason='尚未确认综艺分集，保留原名';
+        if(work.variety && (item.variety.issue || item.variety.date))deferred={title,kind:'episode',season:item.season,variety:item.variety};
+      }
+      else {
+        if(match) {
+          item.season=match.season_number; item.episode=match.episode_number;
+          item.variety.shared=Boolean(item.variety.part&&!match.broadcast?.part);
+        }
+        identity={season:item.season,episode:item.episode,variety:item.variety,kind:'episode'};
+        if(!varietyStem(title,identity))reason='无法确认综艺编号，保留原名';
+      }
+    }
     else if(excluded(file)||collection(file))reason='合集或附加内容保留原名';
     else if(work.kind==='episode'){const result=discoveryEpisode(file,work,season);identity=result.identity;reason=result.reason||'';}
     else if(/S\d{1,2}[ ._-]*E\d{1,3}|第[零一二三四五六七八九十\d]+集/i.test(file.server_filename))reason='疑似剧集，保留原名';
     else if(features.length>1&&![work.title,work.originalTitle].filter(Boolean).some(value=>normalizeTitle(file.server_filename).includes(normalizeTitle(value))))reason='包含多个影片，保留原名';
     else identity={};
     const extension=path.posix.extname(file.server_filename);
-    const stem=work?.kind==='episode'&&identity?`${title} - S${String(identity.season).padStart(2,'0')}E${String(identity.episode).padStart(2,'0')}`:title+(saneNumber(work?.year,1800,2199)?` (${work.year})`:'');
+    const stem=identity?.variety?varietyStem(title,identity):work?.kind==='episode'&&identity?`${title} - S${String(identity.season).padStart(2,'0')}E${String(identity.episode).padStart(2,'0')}`:title+(saneNumber(work?.year,1800,2199)?` (${work.year})`:'');
     const name=reason?file.server_filename:stem+quality(file.server_filename)+extension;
-    plans.push({sourceId:String(file.fs_id),sourcePath:file.path,original:file.server_filename,name,reason,identity:reason?null:{title:work.title,year:work.year,kind:work.kind,...identity},size:file.size});
+    plans.push({sourceId:String(file.fs_id),sourcePath:file.path,original:file.server_filename,name,reason,...(deferred?{deferred}:{}),identity:reason?null:{title:work.title,year:work.year,kind:work.kind,...identity},size:file.size});
   }
   // Allocate collisions in the preview too, so versions and their subtitles
   // have the same proposed names before and after saving.

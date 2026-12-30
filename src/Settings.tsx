@@ -1,3 +1,4 @@
+import {rootType} from '../electron/core/variety.mjs';
 import {useRef, useState, type ReactNode, type RefObject} from 'react';
 import {Check, ChevronDown, Cloud, Film, Folder, Gauge, LoaderCircle, Plus, RefreshCw, Settings2, SlidersHorizontal, Trash2} from 'lucide-react';
 import type {AppState, PlaybackDefaults} from './types';
@@ -32,6 +33,9 @@ export default function Settings({state, run, connectBaidu, connectTrakt, metada
     <h3 className="group-label">更多偏好</h3>
     <div className="settings-sections">
       <SettingsSection title="播放偏好" description="音轨、字幕与默认倍速" icon={<Gauge size={20} />} status={`${state.playbackDefaults?.speed ?? 1}×`}><PlaybackSettings state={state} run={run} /></SettingsSection>
+      {!!state.shareSubscriptions?.length && <SettingsSection title="分享订阅" description="管理从发现页订阅的百度网盘分享" icon={<Cloud size={20} />} status={`${state.shareSubscriptions.length} 项`}>
+        <ShareSubscriptions state={state} run={run} />
+      </SettingsSection>}
       <SettingsSection title="观看同步" description="Trakt 连接、续播进度与已看记录" icon={<RefreshCw size={20} />} status={state.pendingCount ? `${state.pendingCount} 条待同步` : state.accounts.trakt.connected ? 'Trakt 已连接' : '尚未连接'} sectionRef={syncSection}><WatchSyncSettings state={state} run={run} connect={connectTrakt} /></SettingsSection>
       <SettingsSection title="海报与影片资料" description="自动识别、资料更新与 TMDB 连接" icon={<Film size={20} />} status={state.scrape.connectionError ? '连接异常' : state.scrape.tmdbConfigured ? 'TMDB 已配置' : '公开数据源'}>{metadata}</SettingsSection>
       <SettingsSection title="影视目录" description="管理网盘挂载与本地文件夹" icon={<Folder size={20} />} status={`${state.scanRoots?.length ?? 0} 个目录`}><ScanFolders state={state} run={run} /></SettingsSection>
@@ -62,7 +66,7 @@ function PlaybackSettings({state, run}: {state: AppState; run: Run}) {
 function ScanFolders({state, run}: {state: AppState; run: Run}) {
   const [picking, setPicking] = useState(false);
   return <>
-    {state.scanRoots?.length ? state.scanRoots.map(root => <div className="setting-row" key={root.id}><span className="service-icon neutral">{root.source === 'baidu' ? <Cloud size={20} /> : <Folder size={20} />}</span><div className="scan-folder-copy"><strong title={root.path}>{root.path}</strong><p>{root.error || (root.lastScannedAt ? `${root.count ?? 0} 个视频 · ${new Date(root.lastScannedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}` : '等待扫描')}</p></div><button className="icon-button" aria-label={`刷新目录 ${root.path}`} disabled={state.scan.running && !state.scan.background} onClick={() => run('library:refresh', {ids:[root.id]})}><RefreshCw size={16} /></button><button className="icon-button" aria-label={`停止监测目录 ${root.path}`} title="停止监测，保留影片" disabled={state.scan.running} onClick={() => run('library:removeRoot', root.id)}><Trash2 size={16} /></button></div>) : <p className="settings-empty">添加影视目录后，可在这里管理自动扫描。</p>}
+    {state.scanRoots?.length ? state.scanRoots.map(root => <div className="setting-row" key={root.id}><span className="service-icon neutral">{root.source === 'baidu' ? <Cloud size={20} /> : <Folder size={20} />}</span><div className="scan-folder-copy"><strong title={root.path}>{root.path}</strong><p>{root.error || (root.lastScannedAt ? `${root.count ?? 0} 个视频 · ${new Date(root.lastScannedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}` : '等待扫描')}</p></div><select aria-label={'媒体类型 '+root.path} value={root.mediaType??rootType(root.path)} disabled={state.scan.running} onChange={event=>run('library:rootType',{id:root.id,mediaType:event.target.value})}><option value="auto">自动识别</option><option value="movie">电影</option><option value="episode">电视剧</option><option value="variety">综艺</option></select><button className="icon-button" aria-label={`刷新目录 ${root.path}`} disabled={state.scan.running && !state.scan.background} onClick={() => run('library:refresh', {ids:[root.id]})}><RefreshCw size={16} /></button><button className="icon-button" aria-label={`停止监测目录 ${root.path}`} title="停止监测，保留影片" disabled={state.scan.running} onClick={() => run('library:removeRoot', root.id)}><Trash2 size={16} /></button></div>) : <p className="settings-empty">添加影视目录后，可在这里管理自动扫描。</p>}
     <div className="settings-section-footer"><p>挂载后自动入库，刷新时保留影片资料与观看记录。</p><button className="button secondary compact" disabled={state.scan.running && !state.scan.background || !state.accounts.baidu.connected} onClick={() => setPicking(true)}><Cloud size={14} />挂载网盘文件夹</button><button className="button secondary compact" disabled={state.scan.running && !state.scan.background} onClick={() => run('library:importFolder')}><Plus size={14} />添加本地目录</button></div>
     {picking && state.accounts.baidu.connected && <BaiduFolderPicker state={state} run={run} onClose={() => setPicking(false)} />}
   </>;
@@ -77,5 +81,27 @@ function AdvancedSettings({state, run}: {state: AppState; run: Run}) {
     {form.baiduMode === 'oauth' && <><label className="field">百度 AppKey<input autoComplete="off" value={form.baiduClientId} onChange={event => update('baiduClientId', event.target.value)} /></label><label className="field">百度 SecretKey<input type="password" autoComplete="new-password" value={form.baiduSecret} onChange={event => update('baiduSecret', event.target.value)} placeholder={state.hasBaiduSecret ? '已保存，留空保留' : ''} /></label></>}
     <label className="field">自定义 mpv 路径<div className="input-with-button"><input aria-label="自定义 mpv 路径" value={form.mpvPath} onChange={event => update('mpvPath', event.target.value)} placeholder="自动使用内置播放器" /><button className="button secondary" onClick={async () => {const selected = await run<string>('mpv:select'); if (selected) update('mpvPath', selected);}}>选择</button></div></label>
     <button className="button secondary compact" disabled={busy} onClick={async () => {setBusy(true); try {if (await run('settings:save', form)) {setForm(old => ({...old, baiduSecret:''})); setSaved(true);}} finally {setBusy(false);}}}>{busy ? <LoaderCircle size={14} className="spin" /> : saved ? <Check size={14} /> : <Settings2 size={14} />}{saved ? '已保存' : '保存高级设置'}</button>
+  </div>;
+}
+
+function ShareSubscriptions({state,run}:{state:AppState;run:Run}) {
+  const [pending,setPending]=useState<string|null>(null);
+  const action=async (method:string,id:string)=>{
+    setPending(id);
+    try {await run(method,id);} finally {setPending(null);}
+  };
+  return <div className="share-subscriptions">
+    {state.shareSubscriptions?.map(record=><div className="setting-row share-subscription" key={record.id}>
+      <div className="share-subscription-copy"><strong>{record.title}</strong>
+        <p title={record.directory}>{record.directory==='/'?'分享内容':record.directory}</p>
+        <p title={record.target}>保存到 {record.target}</p>
+        <small role="status">{record.message}{record.checkedAt&&!record.checking ? ` · ${new Date(record.checkedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}` : ''}</small>
+      </div>
+      <div className="share-subscription-actions">
+        <button className="button secondary compact" disabled={pending!==null||record.checking||!state.accounts.baidu.connected} onClick={()=>void action('discovery:checkSubscription',record.id)}>{record.checking&&<LoaderCircle size={14} className="spin"/>}检查更新</button>
+        <button className="text-button" disabled={pending!==null||record.checking} onClick={()=>void action('discovery:stopSubscription',record.id)}>停止订阅</button>
+      </div>
+    </div>)}
+    <p className="section-note">云映运行时每 15 分钟检查一次，新增视频会直接加入片库。</p>
   </div>;
 }

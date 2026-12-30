@@ -64,7 +64,7 @@ else {
     state.accounts.trakt.configured = trakt.configured();
     Object.assign(state.accounts.trakt, traktLogin.status());
     state.accounts.trakt.sync = sync.status();
-    return { ...state, update: updates?.status(), fileTask: fileManager.status(), discoveryTransfers: transfers.status(), collections: groupLibrary(store.data.items), scrape: metadata.status(), player: player.status(), scan: scanner.state, mediaProbes: mediaProbe.states, runtime: { mpvReady: Boolean(resolveMpv()), version: app.getVersion(), desktop: true, playerOverlay: true, windowChrome: process.platform === 'win32', fullscreen: Boolean(window?.isFullScreen()) } };
+    return { ...state, update: updates?.status(), fileTask: fileManager.status(), discoveryTransfers: transfers.status(), shareSubscriptions: transfers.subscriptions.status(), collections: groupLibrary(store.data.items), scrape: metadata.status(), player: player.status(), scan: scanner.state, mediaProbes: mediaProbe.states, runtime: { mpvReady: Boolean(resolveMpv()), version: app.getVersion(), desktop: true, playerOverlay: true, windowChrome: process.platform === 'win32', fullscreen: Boolean(window?.isFullScreen()) } };
   };
   let notifyTimer;
   const notify = () => {
@@ -108,12 +108,17 @@ else {
   const mediaProbe = new MediaProbeService(store,baidu,resolveMpv,notify);
   const scanner = new LibraryScanner(store, baidu, notify, current => scrapeLater(false, current.background));
   const discovery = new DiscoveryService({createBrowser:() => new DiscoveryBrowser('https://sidhub.cc')});
-  const transfers = new BaiduShareService({store,web:webLogin.service,browserSession:webLogin.browserSession,prepareWork:work=>metadata.discoveryWork(work),createBrowser:() => new DiscoveryBrowser('https://pan.baidu.com',{browserSession:webLogin.browserSession}),notify,importDirectory:async target => {
+  const transfers = new BaiduShareService({store,web:webLogin.service,browserSession:webLogin.browserSession,prepareWork:work=>metadata.discoveryWork(work),namingRows:(...args)=>metadata.namingRows(...args),createBrowser:() => new DiscoveryBrowser('https://pan.baidu.com',{browserSession:webLogin.browserSession}),notify,
+    subscriptionOptions:{available:()=>usingWebBaidu() && webLogin.service.connected,
+      blocked:()=>Boolean(quitting || updates?.installing || scanner.state.running || player.session || player.opening || fileManager.busy)},
+    importDirectory:async target => {
     // Resolve a renamed target before ingestion and limit the scan to it.
-    const info = target.fsId ? await baidu.fileInfo(target.fsId) : {path:target.path};
-    const count = await scanner.importBaiduDirectory(info.path,{identities:target.identities,selection:target.selection});
-    const mountInfo=target.mountFsId?await baidu.fileInfo(target.mountFsId):info;
-    if (target.mount && !scanner.roots().some(root => root.source === 'baidu' && root.enabled !== false && (mountInfo.path === root.path || mountInfo.path.startsWith(root.path.replace(/\/$/,'') + '/')))) scanner.add('baidu',mountInfo.path,target.mountFsId||target.fsId);
+    const info = target.fsId ? await webLogin.service.fileInfo(target.fsId) : {path:target.path};
+    const count = await scanner.importBaiduDirectory(info.path,{identities:target.identities,selection:target.selection,copies:target.copies});
+    if (target.mount) {
+      const mountInfo=target.mountFsId?await webLogin.service.fileInfo(target.mountFsId):info;
+      if (!scanner.roots().some(root => root.source === 'baidu' && root.enabled !== false && (mountInfo.path === root.path || mountInfo.path.startsWith(root.path.replace(/\/$/,'') + '/')))) scanner.add('baidu',mountInfo.path,target.mountFsId||target.fsId);
+    }
     scrapeLater(false,true);notify();return count;
   }});
   const libraryRefresh = new LibraryRefresh(scanner, {baiduConnected: () => usingWebBaidu() ? webLogin.service.connected : Boolean(store.data.secrets.baiduToken), automatic: () => store.data.settings.autoRefresh !== false});
@@ -159,6 +164,8 @@ else {
     'discovery:files': input => transfers.list(input),
     'discovery:naming': input => transfers.naming(input),
     'discovery:transfer': input => {if (fileManager.busy) throw new Error('请等待网盘文件操作完成。');if (!usingWebBaidu()) throw new Error('片源转存需要使用百度网页登录。');return transfers.transfer(input).finally(() => quotaMonitor.changed());},
+    'discovery:checkSubscription': async id => {await transfers.subscriptions.check(id);return snapshot();},
+    'discovery:stopSubscription': id => {transfers.subscriptions.stop(id);return snapshot();},
     'discovery:tasks': () => transfers.status(),
     'discovery:check': id => transfers.check(id).finally(() => quotaMonitor.changed()),
     'discovery:verifySite': () => {const browser = discovery.browser();openProviderWindow('SeedHub 网站验证','https://sidhub.cc/',browser.session,'https://sidhub.cc');},
@@ -197,7 +204,7 @@ else {
       return { userCode: code.user_code, verificationUrl: code.verification_url, qrcodeUrl: code.qrcode_url, expiresAt: current.expires };
     },
     'baidu:cancelAuth': () => cancelAuth(),
-    'baidu:checkWeb': async () => { await webLogin.check(); return snapshot(); },
+    'baidu:checkWeb': async () => { await webLogin.check(); transfers.subscriptions.kick();return snapshot(); },
     'baidu:quota': () => quotaMonitor.refresh({force: true}),
     'files:browse': input => fileManager.browse(input),
     'files:preview': input => fileManager.preview(input),
@@ -239,6 +246,14 @@ else {
     },
     'library:refresh': input => {scanner.refresh(input?.ids);metadata.foreground();return snapshot();},
     'library:cancelScan': () => scanner.cancel(),
+    'library:rootType': ({id, mediaType}) => {
+      requireIdle();
+      const root=scanner.roots().find(r=>r.id===id);
+      if(!root || !['auto','variety','movie','episode'].includes(mediaType))throw new Error('请选择有效的目录类型。');
+      root.mediaType=mediaType;
+      scanner.assignTypes(store.data.items); identifyLibrary(store.data.items);
+      store.persist(); notify(); scrapeLater(false,true); return snapshot();
+    },
     'library:removeRoot': id => {
       if(scanner.state.running) throw new Error('请先停止扫描。');
       store.data.scanRoots=scanner.roots().filter(root=>root.id!==id);store.persist();notify();return snapshot();
@@ -276,7 +291,7 @@ else {
       if (season !== undefined && (!Number.isInteger(season) || season < 0 || season > 99) || episode !== undefined && (!Number.isInteger(episode) || episode < 1 || episode > 9999)) throw new Error('请填写有效的季集数。');
       ids.forEach(id => store.item(id)); metadata.cancel(); await metadata.activeRun;
       forgetWatchIdentity(store, ids);
-      for (const id of ids) { const item = store.item(id); item.title = title.trim(); item.inferredTitle = item.title; item.kind = kind; item.identificationLocked = true; delete item.catalog; delete item.episodeMetadata; delete item.metadataLocked; delete item.metadata; delete item.remoteProgress; delete item.remoteWatching; delete item.remoteNext; if (kind === 'episode') { item.seriesTitle = item.title; if (season !== undefined) item.season = season; if (episode !== undefined && ids.length === 1) item.episode = episode; } else { delete item.seriesTitle; delete item.season; delete item.episode; } }
+      for (const id of ids) { const item = store.item(id); item.title = title.trim(); item.inferredTitle = item.title; item.kind = kind; item.identificationLocked = true; delete item.catalog; delete item.episodeMetadata; delete item.metadataLocked; delete item.metadata; delete item.remoteProgress; delete item.remoteWatching; delete item.remoteNext; if (kind === 'episode') { item.seriesTitle = item.title; if (season !== undefined) item.season = season; if (episode !== undefined && ids.length === 1) item.episode = episode; } else { delete item.variety; delete item.seriesTitle; delete item.season; delete item.episode; } }
       store.data.pending = store.data.pending.filter(job => !ids.includes(job.itemId));
       store.persist(); notify(); scrapeLater(); return snapshot();
     },
@@ -378,7 +393,8 @@ else {
   libraryRefresh.start();
   quotaMonitor.start();
   updates.start();
-  if (usingWebBaidu()) void webLogin.restore().then(() => libraryRefresh.startup()).catch(() => {});
+  transfers.subscriptions.start();
+  if (usingWebBaidu()) void webLogin.restore().then(() => {libraryRefresh.startup();transfers.subscriptions.kick();}).catch(() => {});
   scrapeLater(false, true);
   }).catch(error => { console.error('CloudReel startup failed:', error.message); dialog.showErrorBox('云映启动失败', error.message); app.exit(1); });
 }

@@ -1,3 +1,4 @@
+import {varietyIdentity, isVarietyName, displaySeason, varietyOrder, episodeKey} from './variety.mjs';
 import { parseFilename } from './filename.mjs';
 
 const digits = '零一二三四五六七八九';
@@ -14,6 +15,7 @@ const episodePattern = new RegExp(`第\\s*(${number})\\s*[集话話回]`, 'i');
 export const normalizeTitle = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 export function cleanTitle(value) {
   const original = String(value ?? '').trim();
+  if (/^[\u3400-\u9fff]+(?:19|20)\d{2}$/.test(original)) return original;
   if (/^(?:19|20)\d{2}$/.test(original)) return original;
   const numericFilm = original.match(/^((?:19|20)\d{2})\s*[（(](?:19|20)\d{2}[）)]/);
   if (numericFilm) return numericFilm[1];
@@ -28,6 +30,8 @@ export function baseSeriesTitle(value) {
 const generic = value => !value || /^(?:电影|電視劇|电视剧|剧集|美剧|韩剧|日剧|国产剧|综艺|动漫|动画|影视|视频|番剧|纪录片|movies?|films?|tv|tv shows?|series|shows?|videos?|media|downloads?|download|infuse电影|infuse电视剧|百度网盘|全[零一二三四五六七八九十\d]+集|[\d.]+p?|4k|8k|web[ -]?dl|hevc|hdr|中字|国语|英語|英语|1080p|2160p|disc[ -]?\d+|cd[ -]?\d+|disk[ -]?\d+)$/i.test(value.trim());
 
 export function inferMedia(item) {
+  const variety = varietyIdentity(item);
+  if (variety) return variety;
   const filename = item.filename ?? String(item.path ?? '').replace(/\\/g, '/').split('/').at(-1) ?? '';
   const stem = filename.replace(/\.[^.]+$/, '');
   const base = parseFilename(filename);
@@ -68,11 +72,58 @@ export function inferMedia(item) {
 
 export const inferenceIdentity = item => `${item.kind}:${normalizeTitle(baseSeriesTitle(item.inferredTitle ?? item.seriesTitle ?? item.title))}${item.kind === 'movie' && item.year ? ':' + item.year : ''}`;
 export const catalogTitle = (item, catalog) => catalog.source === 'tvmaze' && /[\u3400-\u9fff]/.test(item.inferredTitle ?? '') ? item.inferredTitle : catalog.title;
+// Older libraries can hold a manual show match without episode numbers, or
+// a movie guess attached to a TV catalogue. Recover broadcast details without
+// changing the user's chosen show, explicit episode, file ID or watch history.
+function legacyBroadcast(item) {
+  if (item.catalog?.kind !== 'episode' || item.mediaType === 'movie' ||
+      !isVarietyName(item.filename) || item.identificationLocked && (item.kind !== 'episode' || item.episode)) return;
+  if (!item.identificationLocked && item.mediaType !== 'episode') return;
+  return varietyIdentity(item, item.catalog.title, item.season);
+}
+
+function reconcileBroadcasts(items) {
+  const matches = new Map();
+  const key = item => {
+    const v = item.variety;
+    return JSON.stringify([item.catalog.source, item.catalog.id, displaySeason(item), v.issue, v.date, v.part, v.edition]);
+  };
+  const candidates = items.filter(item => !item.unavailable && item.catalog?.kind === 'episode' &&
+    item.kind === 'episode' && item.variety && (item.variety.issue || item.variety.date));
+  for (const item of candidates) {
+    if (!item.episode) continue;
+    const id = key(item), previous = matches.get(id);
+    // Conflicting provider numbers are not evidence for either assignment.
+    if (previous === null || previous && episodeKey(previous) !== episodeKey(item)) matches.set(id, null);
+    else if (!previous || !previous.episodeMetadata) matches.set(id, item);
+  }
+  for (const item of candidates) {
+    if (item.episode || item.metadata?.ids?.trakt) continue;
+    const match = matches.get(key(item));
+    if (!match) continue;
+    item.season = match.season;
+    item.episode = match.episode;
+    item.variety.shared = match.variety.shared;
+    if (!item.episodeMetadata && match.episodeMetadata) item.episodeMetadata = structuredClone(match.episodeMetadata);
+  }
+}
+
 export function identifyLibrary(items) {
   const known = new Map();
   for (const item of items) {
+    const recovered = legacyBroadcast(item);
+    if (item.identificationLocked && recovered) {
+      item.variety = recovered.variety;
+      if (recovered.episode && item.season === recovered.season) item.episode = recovered.episode;
+    }
     if (!item.identificationLocked) {
-      const inferred = inferMedia(item); item.inferredTitle = inferred.title;
+      const inferred = recovered ?? inferMedia(item); item.inferredTitle = inferred.title;
+      if (inferred.variety && item.catalog?.kind==='movie') {delete item.catalog; delete item.episodeMetadata;}
+      if (inferred.variety && !inferred.episode && item.variety && item.episodeMetadata && item.variety.date===inferred.variety.date && item.variety.issue===inferred.variety.issue && item.variety.edition===inferred.variety.edition && item.variety.part===inferred.variety.part) {
+        inferred.season=item.season; inferred.episode=item.episode; inferred.variety.shared=item.variety.shared;
+      }
+      if (inferred.variety && item.variety && inferred.episode===item.episode && item.variety.shared) inferred.variety.shared=true;
+      if (!inferred.variety) delete item.variety;
       Object.assign(item, inferred);
     }
     if (item.catalog) known.set(inferenceIdentity(item), item.catalog);
@@ -82,6 +133,7 @@ export function identifyLibrary(items) {
     if (item.catalog) item.title = item.kind === 'episode' ? baseSeriesTitle(catalogTitle(item, item.catalog)) || item.title : catalogTitle(item, item.catalog) || item.title;
     if (item.kind === 'episode') item.seriesTitle = item.title;
   }
+  reconcileBroadcasts(items);
   return items;
 }
 
@@ -97,14 +149,15 @@ export function groupLibrary(items) {
     let group = groups.get(key);
     if (!group) { group = { id: key, kind: item.kind, title, year: item.catalog?.year ?? item.year, catalog: item.catalog, itemIds: [], seasons: [], addedAt: item.addedAt, totalEpisodes: 0 }; groups.set(key, group); }
     group.itemIds.push(item.id);
-    if (!group.catalog && item.catalog) { group.catalog = item.catalog; group.title = title; }
+    if(item.variety)group.variety=true;
+    if ((!group.catalog || group.catalog.pending && !item.catalog?.pending) && item.catalog) { group.catalog = item.catalog; group.title = title; }
     if (Date.parse(item.addedAt) > Date.parse(group.addedAt)) group.addedAt = item.addedAt;
-    if (item.kind === 'episode' && !group.seasons.includes(item.season ?? 1)) group.seasons.push(item.season ?? 1);
+    if (item.kind === 'episode' && !group.seasons.includes(displaySeason(item))) group.seasons.push(displaySeason(item));
   }
   const byId = new Map(items.map(item => [item.id, item]));
   for (const group of groups.values()) {
-    group.seasons.sort((a, b) => a - b); group.totalEpisodes = group.kind === 'episode' ? new Set(group.itemIds.map(id => {const item=byId.get(id);return `${item.season ?? 1}:${item.episode ?? id}`;})).size : 1;
-    group.itemIds.sort((a, b) => { const aa = byId.get(a), bb = byId.get(b); return (aa.season ?? 1) - (bb.season ?? 1) || (aa.episode ?? Infinity) - (bb.episode ?? Infinity) || aa.filename.localeCompare(bb.filename, 'zh-CN', { numeric: true }); });
+    group.seasons.sort((a, b) => a - b); group.totalEpisodes = group.kind === 'episode' ? new Set(group.itemIds.map(id => {const item=byId.get(id);return episodeKey(item);})).size : 1;
+    group.itemIds.sort((a, b) => { const aa = byId.get(a), bb = byId.get(b); if(group.variety)return varietyOrder(aa,bb); return (aa.season ?? 1) - (bb.season ?? 1) || (aa.episode ?? Infinity) - (bb.episode ?? Infinity) || aa.filename.localeCompare(bb.filename, 'zh-CN', { numeric: true }); });
   }
   return [...groups.values()];
 }

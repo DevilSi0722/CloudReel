@@ -1,3 +1,4 @@
+import {discoveryDestination} from '../electron/core/discovery-destination.mjs';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {ArrowLeft, Check, ChevronRight, Cloud, Compass, Download, ExternalLink, FileVideo, Folder, FolderOpen, Info, LoaderCircle, RefreshCw, Search} from 'lucide-react';
 import {bridge} from './bridge';
@@ -9,16 +10,17 @@ const size = (bytes:number) => bytes > 1024**3 ? (bytes/1024**3).toFixed(1)+' GB
 const working = (status:string) => ['submitting','submitted','renaming','importing'].includes(status);
 const providerNames:Record<DiscoveryProvider,string> = {baidu:'百度网盘',quark:'夸克网盘',xunlei:'迅雷云盘',alipan:'阿里云盘',unknown:'来源待识别'};
 
-function SaveResource({resource,state,run,connect,onClose}:{resource:{id:string;title:string};state:AppState;run:Run;connect:()=>void;onClose:()=>void}) {
+function SaveResource({resource,state,category,run,connect,onClose}:{resource:{id:string;title:string};state:AppState;category:string;run:Run;connect:()=>void;onClose:()=>void}) {
   const [preview,setPreview] = useState<SharePreview|null>(null), [loading,setLoading] = useState(true), [error,setError] = useState(''), [revision,setRevision] = useState(0);
   const [selected,setSelected] = useState<string[]>([]), [trail,setTrail] = useState<{path:string;name:string}[]>([]), [picking,setPicking] = useState(false), [sending,setSending] = useState(false), [saved,setSaved] = useState<TransferTask|null>(null);
-  const first = state.scanRoots?.find(root => root.source === 'baidu' && root.enabled !== false && root.fsId && root.path !== '/');
-  const [target,setTarget] = useState<{path:string;fsId?:string}|null>(first ? {path:first.path,fsId:first.fsId} : null), [mount,setMount] = useState(true);
+  const manualTarget = useRef(false);
+  const [target,setTarget] = useState<{path:string;fsId?:string}|null>(null), [createFolder,setCreateFolder] = useState(false), [subscribe,setSubscribe] = useState(false);
+  const [content,setContent]=useState('all');
   const generation = useRef(0);
   const [autoRename,setAutoRename]=useState(true),[season,setSeason]=useState<number|undefined>(),[naming,setNaming]=useState<NamingPreview|null>(null),[namingLoading,setNamingLoading]=useState(false),[namingError,setNamingError]=useState('');
   const [namingLimit,setNamingLimit]=useState(20),[onlyUncertain,setOnlyUncertain]=useState(false);
   useEffect(()=>{setNamingLimit(20);setOnlyUncertain(false);},[naming]);
-  useEffect(()=>{setSeason(preview?.work?.kind==='episode'?preview.work.season??1:undefined);},[preview?.handle]);
+  useEffect(()=>{setSeason(preview?.work?.kind==='episode'?preview.work.season??(preview.work.variety?undefined:1):undefined);},[preview?.handle]);
   useEffect(()=>{
     setNaming(null);setNamingError('');
     if(!preview?.work?.title||!autoRename||!selected.length){setNamingLoading(false);return;}
@@ -28,7 +30,20 @@ function SaveResource({resource,state,run,connect,onClose}:{resource:{id:string;
   },[preview?.handle,preview?.work?.title,selected,autoRename,season]);
   useEffect(() => {
     const current = ++generation.current;setLoading(true);setError('');setPreview(null);setSelected([]);setTrail([]);
-    void bridge.invoke<SharePreview>('discovery:preview',resource).then(result => {if(current === generation.current) setPreview(result);}).catch(reason => {if(current === generation.current) setError(reason.message);}).finally(() => {if(current === generation.current) setLoading(false);});
+    void bridge.invoke<SharePreview>('discovery:preview',resource).then(async result => {if(current === generation.current) {
+      if(!manualTarget.current && state.accounts.baidu.connected){
+        const destination=await discoveryDestination(state.scanRoots ?? [],result.work,category,async (directory,start)=>{
+          if(current!==generation.current || manualTarget.current)throw new Error('已取消目录查找');
+          return bridge.invoke<{files:CloudFile[];hasMore:boolean;nextStart:number}>('baidu:folders',{directory,start});
+        }).catch(()=>null);
+        if(current!==generation.current)return;
+        if(!manualTarget.current){
+          setTarget(destination?.target ?? null);
+          setCreateFolder(destination?.createFolder ?? false);
+        }
+      }
+      setPreview(result);
+    }}).catch(reason => {if(current === generation.current) setError(reason.message);}).finally(() => {if(current === generation.current) setLoading(false);});
     return () => {generation.current++;};
   }, [resource.id,revision]);
   const files = async (directory:string, append = false, nextTrail?:typeof trail, openedId?:string) => {
@@ -38,23 +53,26 @@ function SaveResource({resource,state,run,connect,onClose}:{resource:{id:string;
       if(current === generation.current) {
         setPreview({...preview,...result,files:append ? [...new Map([...preview.files,...result.files].map(file => [String(file.fs_id),file])).values()] : result.files});
         if(nextTrail) setTrail(nextTrail);
-        if(openedId) setSelected(old => old.filter(value => value !== openedId));
+        if (subscribe && directory!==preview.directory) setSelected([]);
+        else if(openedId) setSelected(old => old.filter(value => value !== openedId));
       }
     } catch(reason) {if(current === generation.current) setError((reason as Error).message);}
     finally {if(current === generation.current) setLoading(false);}
   };
   const toggle = (file:CloudFile) => setSelected(old => old.includes(String(file.fs_id)) ? old.filter(value => value !== String(file.fs_id)) : [...old,String(file.fs_id)]);
   const save = async () => {
-    if (!preview || !target || sending || autoRename&&preview.work?.title&&(!naming||namingLoading)) return;setSending(true);setError('');
-    try {setSaved(await bridge.invoke<TransferTask>('discovery:transfer',{handle:preview.handle,fsIds:selected,target,mount,autoRename:!!preview.work?.title&&autoRename,season}));}
+    if (!preview || !target || sending || (!selected.length&&!subscribe) || selected.length&&autoRename&&preview.work?.title&&(!naming||namingLoading)) return;setSending(true);setError('');
+    try {setSaved(await bridge.invoke<TransferTask>('discovery:transfer',{handle:preview.handle,fsIds:selected,target,mount:false,createFolder,subscribe,...(subscribe&&preview.work?.variety?{content}:{}),directory:preview.directory,autoRename:!!preview.work?.title&&autoRename,season}));}
     catch(reason) {setError((reason as Error).message);}
     finally {setSending(false);}
   };
   const task = saved && (state.discoveryTransfers?.find(value => value.id === saved.id) || saved);
   const namingFiles=naming?.files.filter(file=>!onlyUncertain||file.reason)||[];
+  const subscriptionScope=trail.at(-1)?.name || '分享内容';
+  const subscriptionFolderSelected=preview?.files.some(file=>file.isdir&&selected.includes(String(file.fs_id)));
   const multipleNamingDirectories=new Set(naming?.files.map(file=>file.directory)).size>1;
-  if (picking) return <BaiduFolderPicker state={state} run={run} onClose={() => setPicking(false)} onSelect={location => {setTarget(location);setPicking(false);}}/>;
-  return <Modal title={task ? working(task.status) ? '已提交保存' : '保存结果' : '保存到百度网盘'} wide className="discovery-save" onClose={onClose}>
+  if (picking) return <BaiduFolderPicker state={state} run={run} onClose={() => setPicking(false)} onSelect={location => {manualTarget.current=true;setTarget(location);setCreateFolder(false);setPicking(false);}}/>;
+  return <Modal title={task ? working(task.status) ? '已提交保存' : task.subscriptionOnly ? '分享订阅' : '保存结果' : '保存到百度网盘'} wide className="discovery-save" onClose={onClose}>
     {task ? <div className="discovery-submitted"><span>{working(task.status) ? <LoaderCircle className="spin" size={28}/> : ['complete','saved'].includes(task.status) ? <Check size={28}/> : <Info size={28}/>}</span><h3>{task.message}</h3>{task.canCheck && !working(task.status) && task.status !== 'complete' && <button className="text-button" onClick={() => void run('discovery:check',task.id)}>检查状态</button>}<button className="button primary" onClick={onClose}>继续浏览</button></div> : <>
       <p className="modal-description discovery-resource-title">{resource.title}</p>
       <div className="share-toolbar"><nav aria-label="分享文件路径"><button disabled={loading} onClick={() => void files('/',false,[])}>分享内容</button>{trail.map((part,index) => <span key={part.path}><ChevronRight size={13}/><button disabled={loading} onClick={() => void files(part.path,false,trail.slice(0,index+1))}>{part.name}</button></span>)}</nav>{preview && <button className="text-button" disabled={loading} onClick={() => {const ids = preview.files.map(file => String(file.fs_id));setSelected(old => ids.every(value => old.includes(value)) ? old.filter(value => !ids.includes(value)) : [...new Set([...old,...ids])]);}}>全选本页</button>}</div>
@@ -66,17 +84,29 @@ function SaveResource({resource,state,run,connect,onClose}:{resource:{id:string;
       </div>
       {error && <div className="inline-error" role="alert"><Info size={17}/><span>{error}</span><button className="text-button" disabled={loading || sending} onClick={() => setRevision(value => value+1)}>重新读取</button></div>}
       <div className="share-destination"><FolderOpen size={22}/><div><strong>保存位置</strong><p>{target?.path || '选择你的影视文件夹'}</p></div><button className="button secondary" disabled={!state.accounts.baidu.connected || sending} onClick={() => setPicking(true)}>选择文件夹</button></div>
+      <label className="discovery-mount"><input type="checkbox" checked={!!selected.length&&createFolder} disabled={sending||!preview||!selected.length} onChange={event=>setCreateFolder(event.target.checked)}/>在此位置新建作品子文件夹</label>
       {preview?.work?.title&&<section className="share-naming"><label className="discovery-mount"><input type="checkbox" checked={autoRename} disabled={sending} onChange={event=>setAutoRename(event.target.checked)}/>自动规范命名，便于匹配影片资料</label>{autoRename&&<>
-        <p>{preview.work.title}{preview.work.kind==='movie'&&preview.work.year?` (${preview.work.year})`:''} · {preview.work.selection?'已匹配影片资料':'使用作品名称'}<span>保存到独立作品文件夹，无法确认的文件保留原名。</span></p>
-        {preview.work.kind==='episode'&&<label className="share-season">无季数标记的文件归入<input aria-label="保存剧集季数" type="number" min={0} max={99} value={season??1} disabled={sending} onChange={event=>setSeason(Math.min(99,Math.max(0,Number(event.target.value))))}/>季</label>}
+        <p>{preview.work.title}{preview.work.kind==='movie'&&preview.work.year?` (${preview.work.year})`:''} · {preview.work.selection?'已匹配影片资料':'使用作品名称'}<span>{preview.work.variety?'未收录的分集会在匹配后再命名。':'无法确认的文件保留原名。'}</span></p>
+        {preview.work.kind==='episode'&&<label className="share-season">无季数标记的文件归入<input aria-label="保存剧集季数" type="number" min={0} max={99} value={season??''} placeholder="自动"  disabled={sending} onChange={event=>setSeason(event.target.value===''?undefined:Math.min(99,Math.max(0,Number(event.target.value))))}/>季</label>}
         {namingLoading?<p role="status">正在生成命名预览…</p>:namingError?<p role="alert">{namingError} 可取消自动命名后保留原名保存。</p>:naming&&<details><summary>命名预览 · {naming.renamed} 项调整{naming.skipped?`，${naming.skipped} 项保留原名`:''}</summary>
           {naming.skipped>0&&<label className="discovery-mount share-naming-filter"><input type="checkbox" checked={onlyUncertain} onChange={event=>{setOnlyUncertain(event.target.checked);setNamingLimit(20);}}/>只看保留原名的文件</label>}
           <div className="share-naming-preview">{namingFiles.slice(0,namingLimit).map((file,index)=><div key={index}>{file.directory&&multipleNamingDirectories&&<small>{file.directory}</small>}<del>{file.original}</del><span className={file.reason?'share-naming-reason':undefined}>{file.reason||file.name}</span></div>)}
           {namingFiles.length>namingLimit&&<button className="text-button" onClick={()=>setNamingLimit(value=>value+50)}>显示更多文件（已显示 {namingLimit} / {namingFiles.length}）</button>}</div>
         </details>}
       </>}</section>}
-      <label className="discovery-mount"><input type="checkbox" checked={mount} onChange={event => setMount(event.target.checked)} disabled={sending}/>持续挂载此目录，之后自动发现新影片</label>
-      <div className="share-save-footer"><span>{selected.length ? `已选 ${selected.length} 项 · 重名文件保留副本` : '选择想保存的文件或文件夹'}</span>{state.accounts.baidu.connected ? <button className="button primary" disabled={!preview || !target || !selected.length || sending || !!(autoRename&&preview.work?.title&&(namingLoading||!naming)) || (state.discoveryTransfers || []).some(task => working(task.status))} onClick={() => void save()}>{sending ? <LoaderCircle size={16} className="spin"/> : <Download size={16}/>}保存并加入片库</button> : <button className="button primary" onClick={connect}><Cloud size={16}/>先登录百度网盘</button>}</div>
+      {preview?.work?.title && <div className="share-subscribe">
+        <label className="discovery-mount"><input type="checkbox" checked={subscribe} onChange={event=>{
+          setSubscribe(event.target.checked);
+          if(event.target.checked)setSelected(old=>{
+            const retained=old.filter(id=>preview.files.some(file=>String(file.fs_id)===id));
+            return retained.length===old.length ? old : retained;
+          });
+        }} disabled={sending}/>订阅当前分享文件夹</label>
+        {subscribe && preview.work.variety && <label className="share-season">订阅内容<select value={content} onChange={e=>setContent(e.target.value)}><option value="all">全部内容</option><option value="main">仅正片</option><option value="bonus">正片与加更</option></select></label>}
+        {subscribe && <p>{subscriptionFolderSelected ? '请进入要订阅的文件夹，再选择其中的文件。' : <>「{subscriptionScope}」新增的视频会自动保存、规范命名并加入片库。可在设置中管理订阅。</>}</p>}
+      </div>}
+      <div className="share-save-footer"><span>{selected.length ? `已选 ${selected.length} 项 · 重名文件保留副本` : subscribe ? '从订阅后的新增视频开始' : '选择想保存的文件或文件夹'}</span>{state.accounts.baidu.connected ? <button className="button primary" disabled={!preview || !target || loading || (!selected.length&&!subscribe) || subscribe&&subscriptionFolderSelected || sending || !!(selected.length&&autoRename&&preview.work?.title&&(namingLoading||!naming)) || (state.discoveryTransfers || []).some(task => working(task.status))} onClick={() => void save()}>{sending ? <LoaderCircle size={16} className="spin"/> : <Download size={16}/>}
+        {selected.length ? '保存并加入片库' : '订阅更新'}</button> : <button className="button primary" onClick={connect}><Cloud size={16}/>先登录百度网盘</button>}</div>
       <button className="text-button discovery-official" onClick={() => void run('discovery:openResource',resource.id)}><ExternalLink size={14}/>在百度官方页面查看或验证</button>
     </>}
   </Modal>;
@@ -141,6 +171,6 @@ export default function Discovery({state,query,run,connect}:{state:AppState;quer
       {!loading && !error && !movies.length && <Empty icon={<Search size={30}/>} title="没有找到影片" text="试试更短的片名、原名或英文名称。"/>}
       <div ref={pageEnd} className="discovery-pagination" aria-live="polite">{!loading && !error && movies.length>0 && (more?'继续下滑，自动加载更多影片':'已经浏览完全部影片')}</div>
     </>}
-    {resource && <SaveResource resource={resource} state={state} run={run} connect={connect} onClose={() => setResource(null)}/>}
+    {resource && <SaveResource key={resource.id} resource={resource} state={state} category={query.trim()?'all':category} run={run} connect={connect} onClose={() => setResource(null)}/>}
   </div>;
 }

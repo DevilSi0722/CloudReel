@@ -1,6 +1,7 @@
+import {episodeKey} from './variety.mjs';
 import {inferenceIdentity} from './identification.mjs';
 export const playbackKey = item => item.catalog ? `${item.kind}:${item.catalog.source}:${item.catalog.id}` : inferenceIdentity(item);
-export const versionKey = item => `${playbackKey(item)}${item.kind === 'episode' ? `:${item.season ?? 1}:${item.episode ?? item.id}` : ''}`;
+export const versionKey = item => `${playbackKey(item)}${item.kind === 'episode' ? `:${episodeKey(item)}` : ''}`;
 export function versionLabel(item) {
   const stored=item.technical,info=stored?.verified && (stored.fileSize===undefined || item.size===undefined || stored.fileSize===item.size) ? stored : {},tags=[];
   if(info.width && info.height) tags.push(info.width>=3800 ? '4K' : info.width>=1900 ? '1080p' : `${info.height}p`);

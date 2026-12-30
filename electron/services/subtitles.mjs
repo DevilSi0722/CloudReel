@@ -11,7 +11,7 @@ export function matchSubtitles(item, files) {
     if (!isSubtitle(name)) return false;
     const candidate = stem(name);
     if (candidate === base || candidate.startsWith(base) && /^(?:chs|cht|sc|tc|zh|en|eng|chi|zho|hans|hant|简|繁|中|英|双|字幕)/i.test(candidate.slice(base.length))) return true;
-    if (item.kind !== 'episode') return false;
+    if (item.kind !== 'episode' || item.variety) return false;
     const inferred = inferMedia({filename: name.replace(/\.(srt|ass|ssa|vtt)$/i, '.mp4'), path: file.path});
     const original=inferMedia(item);
     return inferred.kind === 'episode' && inferred.season === (item.season ?? 1) && inferred.episode === item.episode && normalizeTitle(inferred.title)===normalizeTitle(original.title);

@@ -97,6 +97,9 @@ test('QR-only resource pages identify the real provider and reject encoded unsaf
 test('share observation distinguishes unavailable, code, login and visible-file states', () => {
   assert.equal(sharePageState({text: '分享的文件已经被取消'}), 'unavailable');
   assert.equal(sharePageState({text: '请输入提取码'}), 'password-required');
+  assert.equal(sharePageState({text: '提取文件 提取码错误，请重试'}), 'password-rejected');
+  assert.equal(sharePageState({text: '提取文件 请输入验证码'}), 'verification-required');
+  assert.equal(sharePageState({text: '提取文件 保存到网盘',fileRows:1}), 'files-visible');
   assert.equal(sharePageState({text: '请先登录'}), 'login-required');
   assert.equal(sharePageState({text: '安全验证'}), 'verification-required');
   assert.equal(sharePageState({text: '保存到网盘', fileRows: 2}), 'files-visible');

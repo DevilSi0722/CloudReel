@@ -1,3 +1,4 @@
+import {categoryOf} from '../core/variety.mjs';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import fs from 'node:fs';
@@ -56,7 +57,7 @@ export class PlayerService {
     const versions=this.store.data.items.filter(other=>versionKey(other)===versionKey(item));
     const local=versions.map(other=>other.progress).filter(Boolean).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt))[0];
     let remote=null;
-    if(this.store.data.settings.autoSync && this.store.data.secrets.traktToken && item.catalog && !item.metadata?.ids?.trakt) {
+    if(!item.variety?.shared && (!item.variety || item.episode) && this.store.data.settings.autoSync && this.store.data.secrets.traktToken && item.catalog && !item.metadata?.ids?.trakt) {
       try {await this.trakt.resolveCatalog(item);} catch {this.store.log('未能自动关联 Trakt，本次仍保存本机进度。','warning');}
     }
     if(this.sync.eligible(item)) {
@@ -473,8 +474,8 @@ export class PlayerService {
   nextItem(item, direction = 1) {
     if (item.kind !== 'episode') return null;
     const group = groupLibrary(this.store.data.items).find(group => group.itemIds.includes(item.id)); if (!group) return null;
-    const entries=episodeChoices(group.itemIds.map(id=>this.store.item(id)),item.id).filter(entry=>!entry.unavailable);
-    const current=entries.findIndex(entry=>(entry.season ?? 1)===(item.season ?? 1) && entry.episode===item.episode);
+    const entries=episodeChoices(group.itemIds.map(id=>this.store.item(id)),item.id).filter(entry=>!entry.unavailable && categoryOf(entry)===categoryOf(item));
+    const current=entries.findIndex(entry=>versionKey(entry)===versionKey(item));
     return entries[current+direction] ?? null;
   }
   adjacent(direction) { const next = this.session && this.nextItem(this.session.item, direction); if (!next) throw new Error(direction > 0 ? '已经是最后一集。' : '已经是第一集。'); return this.play(next.id); }

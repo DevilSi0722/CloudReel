@@ -1,6 +1,6 @@
 import path from 'node:path';
 import {isVideo} from './media.mjs';
-import {quality, safeName} from './discovery-naming.mjs';
+import {quality, safeName, varietyStem} from './discovery-naming.mjs';
 
 export const isSubtitle = name => /\.(?:srt|ass|ssa|vtt|sub|idx)$/i.test(name);
 export const manageable = file => Number(file.isdir) === 0 && (isVideo(file.server_filename) || isSubtitle(file.server_filename));
@@ -20,7 +20,10 @@ function standardName(file, item) {
   const title = safeName(item.catalog?.title || item.seriesTitle || item.title);
   if (!title) return {reason: '缺少影片名称'};
   let stem = title;
-  if (item.kind === 'episode') {
+  if (item.variety) {
+    stem=varietyStem(title,item);
+    if (!stem) return {reason:'尚未确认综艺分集，保留原名'};
+  } else if (item.kind === 'episode') {
     if (!Number.isInteger(item.season) || item.season < 0 || item.season > 99 || !Number.isInteger(item.episode) || item.episode < 1 || item.episode > 9999) return {reason: '无法确认季集，请先修正识别'};
     stem += ` - S${String(item.season).padStart(2, '0')}E${String(item.episode).padStart(2, '0')}`;
   } else if (Number.isInteger(item.year) && item.year >= 1800 && item.year <= 2199) stem += ` (${item.year})`;

@@ -26,6 +26,32 @@ export function pageSnapshot() {
   };
 }
 
+// Executed in the official page. Only interact with this particular share.
+export function submitShareCode(shortId, password) {
+  const url = new URL(location.href);
+  const id = url.pathname === '/share/init' ? url.searchParams.get('surl') : url.pathname.match(/^\/s\/1([\w-]+)\/?$/)?.[1];
+  if (url.origin !== 'https://pan.baidu.com' || id !== shortId || !/^[a-zA-Z0-9]{4}$/.test(password)) return false;
+  if (/安全验证|验证码|访问过于频繁|请先登录/.test(document.body?.innerText)) return false;
+  const visible = node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
+  const input = [...document.querySelectorAll('input.pickpw, .pickpw input, input#accessCode, input[placeholder*="提取码"]')]
+    .find(node => visible(node) && !node.disabled);
+  if (!input) return false;
+  // Baidu also renders this as nested divs. Click the innermost label so the
+  // event reaches its handler, rather than clicking a non-interactive wrapper.
+  const controls = [...document.querySelectorAll('button,a,[role="button"],div')]
+    .filter(node => /^(提取文件|访问文件)$/.test(node.textContent.trim()) && visible(node));
+  const button = controls.find(node => !controls.some(child => child !== node && node.contains(child)));
+  if (!button) return false;
+  if (input.value !== password) {
+    if (input.readOnly) return false;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, password);
+    for (const type of ['input','change']) input.dispatchEvent(new Event(type, {bubbles:true}));
+  }
+  if (button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.isConnected) return false;
+  button.click();
+  return true;
+}
+
 export class DiscoveryBrowser {
   constructor(origin, {browserSession} = {}) {
     this.origin = origin;
@@ -129,26 +155,21 @@ export class DiscoveryBrowser {
       catch { return snapshot; } // A legitimate share-code redirect can replace the context.
     };
     // The official page may verify ?pwd asynchronously after did-finish-load.
-    let until = Date.now() + 2500;
-    while (Date.now() < until && !['files-visible', 'unavailable', 'verification-required'].includes(sharePageState(snapshot))) {
-      await new Promise(resolve => setTimeout(resolve, 250)); snapshot = await read();
-    }
+    const start = Date.now();
+    let until = start + 10000;
     let submittedCode = false;
-    if (share.password && sharePageState(snapshot) === 'password-required') {
-      // Enter only the code supplied by the public share, through the official
-      // page's own controls. Never handle login fields or solve a challenge.
-      submittedCode = await this.window.webContents.executeJavaScript(`(() => {
-        const input = document.querySelector('input.pickpw, .pickpw input, #accessCode, input[placeholder*="提取码"]');
-        const button = [...document.querySelectorAll('button,a,[role="button"]')].find(node => /^(提取文件|访问文件)$/.test(node.textContent.trim()));
-        if (!input || !button || input.tagName !== 'INPUT') return false;
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(share.password)});
-        input.dispatchEvent(new Event('input', {bubbles:true})); input.dispatchEvent(new Event('change', {bubbles:true}));
-        button.click(); return true;
-      })()`);
-      until = Date.now() + 7000;
-      while (submittedCode && Date.now() < until && !['files-visible', 'unavailable', 'verification-required'].includes(sharePageState(snapshot))) {
-        await new Promise(resolve => setTimeout(resolve, 250)); snapshot = await read();
+    while (Date.now() < until) {
+      const state = sharePageState(snapshot);
+      if (['files-visible','unavailable','verification-required','password-rejected'].includes(state)) break;
+      if (Date.now() - start >= 2500 && state === 'password-required') {
+        if (!share.password) break;
+        if (!submittedCode && !this.window.webContents.isLoadingMainFrame()) {
+          const script = `(${submitShareCode.toString()})(${JSON.stringify(share.shortId)},${JSON.stringify(share.password)})`;
+          submittedCode = await this.window.webContents.executeJavaScript(script).catch(() => false);
+          if (submittedCode) until = Date.now() + 12000;
+        }
       }
+      await new Promise(resolve => setTimeout(resolve, 250)); snapshot = await read();
     }
     return {snapshot, submittedCode};
   }

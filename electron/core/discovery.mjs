@@ -124,9 +124,10 @@ export function sharePageState(snapshot) {
   const text = `${snapshot.title || ''}\n${snapshot.text || ''}`;
   if (/分享.*(?:已过期|已失效|被取消|不存在)|链接.*(?:不存在|已失效)|来晚了/.test(text)) return 'unavailable';
   if (/验证码|安全验证|访问过于频繁/.test(text)) return 'verification-required';
-  if (/请输入提取码|提取文件/.test(text)) return 'password-required';
+  if (/提取码(?:输入)?(?:有误|错误|不正确|不匹配)|请输入正确的提取码/.test(text)) return 'password-rejected';
   // This is a page-level observation, not evidence that /share/list works.
   if (snapshot.fileRows > 0) return 'files-visible';
+  if (/请输入提取码|提取文件|访问文件/.test(text)) return 'password-required';
   if (/登录后.*(?:查看|访问)|请.*登录/.test(text)) return 'login-required';
   return 'unrecognized-page';
 }

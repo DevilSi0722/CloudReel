@@ -18,6 +18,7 @@ test('site facts distinguish season-specific series, movies, years and original 
   assert.equal(work.title,'硅谷');assert.equal(work.originalTitle,'Silicon Valley');assert.equal(work.season,4);assert.equal(work.kind,'episode');
   const movie=discoveryWork({heading:'1917',workTitle:'1917',facts:'上映日期: 2019-12-25 集数: 1'});
   assert.equal(movie.title,'1917');assert.equal(movie.year,2019);assert.equal(movie.kind,'movie');
+  assert.equal(discoveryWork({heading:'连载中',facts:'首播：2026-01-01 集数：待定'}).kind,'episode');
 });
 
 test('episode naming handles explicit and numeric episodes without replacing extensions or quality',()=>{

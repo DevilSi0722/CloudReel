@@ -1,3 +1,4 @@
+import {rootType} from '../core/variety.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isVideo, localItem, baiduItem} from '../core/media.mjs';
@@ -6,12 +7,19 @@ const within = (file, root, source) => source === 'local' ? path.relative(root, 
 export class LibraryScanner {
   constructor(store, baidu, notify = () => {}, onComplete = () => {}) {Object.assign(this, {store, baidu, notify, onComplete}); this.state = {running:false,count:0,added:0,changed:0,directory:'',error:null};}
   roots() {return this.store.data.scanRoots ??= [];}
+  assignTypes(items) {
+    const roots=this.roots().filter(r=>r.enabled!==false).sort((a,b)=>b.path.length-a.path.length);
+    for(const item of items){
+      const root=roots.find(r=>item.source===r.source && within(item.path,r.path,r.source));
+      if(root)item.mediaType=root.mediaType ?? rootType(root.path);
+    }
+  }
   add(source, directory, fsId) {
     if (!['local','baidu'].includes(source) || typeof directory !== 'string' || !directory.trim()) throw new Error('请选择有效的影视目录。');
     const location = source === 'local' ? path.resolve(directory) : path.posix.normalize('/' + directory.replace(/^\/+/, ''));
     let root = this.roots().find(r => r.source === source && (fsId && r.fsId === String(fsId) || r.path === location && (!fsId || !r.fsId)));
     if (!root) {root = {id:crypto.randomUUID(),source,path:location,enabled:true}; this.roots().push(root);}
-    root.path = location; if(fsId) root.fsId = String(fsId); root.enabled = true; this.store.persist();
+    root.mediaType ??= rootType(location); root.path = location; if(fsId) root.fsId = String(fsId); root.enabled = true; this.store.persist();
     return root;
   }
   async mountBaidu(input) {
@@ -28,11 +36,17 @@ export class LibraryScanner {
     const root = this.add('baidu',directory,fsId);this.refresh([root.id]);return root;
   }
   cancel() {if(this.state.running) this.state.cancelled = true; this.notify();}
-  async importBaiduDirectory(directory,{identities=[],selection}={}) {
+  async importBaiduDirectory(directory,{identities=[],selection,copies}={}) {
     if(this.suspended) throw new Error('请等待网盘文件操作完成。');
     // Additions only: never mark old files unavailable or restart a refresh.
     if (typeof directory !== 'string' || !directory.startsWith('/') || directory.includes('\0')) throw new Error('无效的保存目录。');
-    const queue = [directory], seen = new Set(), found = new Map();
+    const queue = copies ? [] : [directory], seen = new Set(), found = new Map();
+    for(const copy of copies ?? []) {
+      const file=await this.baidu.fileInfo(copy.fsId);
+      if(!file || String(file.fs_id)!==copy.fsId || !within(file.path,directory,'baidu')) throw new Error('已保存文件不在目标目录。');
+      if(Number(file.isdir)===1) queue.push(file.path);
+      else if(isVideo(file.server_filename)) found.set(copy.fsId,file);
+    }
     while (queue.length) {
       const current = queue.shift(); if (seen.has(current)) continue; seen.add(current);
       if (seen.size > 10000) throw new Error('目标目录包含过多子文件夹，请手动刷新。');
@@ -40,7 +54,7 @@ export class LibraryScanner {
       for (let page=0;page<1000;page++) {
         const result = await this.baidu.list(current,start);
         for (const file of result.files) {
-          if (file.path !== directory && !file.path.startsWith(directory.replace(/\/$/,'') + '/')) throw new Error('文件超出了目标目录。');
+          if (!within(file.path,current,'baidu') || path.posix.dirname(file.path)!==current) throw new Error('文件超出了目标目录。');
           if (Number(file.isdir) === 1) queue.push(file.path);
           else if (isVideo(file.server_filename)) found.set(String(file.fs_id),file);
         }
@@ -50,18 +64,30 @@ export class LibraryScanner {
       }
     }
     const existing = new Set(this.store.data.items.map(item => item.id));
-    const added = [...found.values()].map(baiduItem).filter(item => !existing.has(item.id));
+    const candidates=[...found.values()].map(baiduItem);
+    const added=candidates.filter(item=>!existing.has(item.id));
+    if(copies) {
+      for(const candidate of candidates) {
+        if(!existing.has(candidate.id))continue;
+        const item=this.store.item(candidate.id);
+        item.path=candidate.path;
+        item.filename=candidate.filename;
+      }
+    }
+    this.assignTypes(added);
     this.store.upsert(added);
     for(const identity of identities) {
       const item=this.store.data.items.find(value=>value.id==='baidu:'+identity.fsId);
       if(!item||!found.has(String(identity.fsId))||item.identificationLocked||item.metadataLocked||item.progress)continue;
       const {title,kind,year,season,episode}=identity;
-      if(!title||!['movie','episode'].includes(kind)||kind==='episode'&&(!Number.isInteger(season)||!Number.isInteger(episode)))continue;
+      if(!title||!['movie','episode'].includes(kind)||kind==='episode'&&(!Number.isInteger(season)||!Number.isInteger(episode)&&!identity.deferredName))continue;
       // A background scan may see the new copy before renaming finishes. The
       // save identity supersedes that filename guess, while manual matches and
       // watched entries remain protected above.
       delete item.catalog;delete item.episodeMetadata;
       Object.assign(item,{title,inferredTitle:title,kind,year,season,episode,seriesTitle:kind==='episode'?title:undefined,identificationLocked:true,identification:{version:1,confidence:1,reason:'保存时的作品信息'}});
+      if(identity.variety)item.variety=identity.variety;
+      if(identity.deferredName)item.deferredName=identity.deferredName;
       if(selection?.source==='tmdb'&&/^\d+$/.test(String(selection.id))&&selection.kind===kind)item.catalog={source:'tmdb',id:String(selection.id),kind,title,year,pending:true};
     }
     identifyLibrary(this.store.data.items);this.store.persist();this.notify();
@@ -138,7 +164,8 @@ export class LibraryScanner {
       }
     }
     for(const item of byId.values()) if(item.source===root.source && (within(item.path,rootPath,root.source) || within(item.path,previousPath,root.source))) {if(!found.has(item.id)) item.unavailable=true;else delete item.unavailable;}
-    this.store.data.items=[...byId.values()];identifyLibrary(this.store.data.items);
-    root.path=rootPath;root.lastScannedAt=at;root.count=found.size;root.error=null;
+    this.store.data.items=[...byId.values()];root.path=rootPath;
+    this.assignTypes(this.store.data.items);identifyLibrary(this.store.data.items);
+    root.lastScannedAt=at;root.count=found.size;root.error=null;
   }
 }

@@ -54,3 +54,11 @@
 .share-season input {width:55px;padding:6px 8px;font-size:12px;}
 @media(max-width:1100px) {.discovery-sort {gap:12px;}.discovery-tabs button {padding:8px 13px;}.discovery-grid {grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:23px 18px;}.discovery-credit {font-size:11px;}.discovery-detail {gap:22px;padding:20px;}.discovery-detail h2 {font-size:21px;}}
 @media(prefers-reduced-motion:reduce) {.discovery-cover>img,.discovery-cover-action {transition:none!important;}.discovery-card:hover .discovery-cover>img {transform:none;}}
+
+.share-subscribe .discovery-mount {margin-bottom:6px;}
+.share-subscribe p {margin:0 0 0 25px;color:var(--muted);font-size:11px;line-height:1.65;overflow-wrap:anywhere;}
+.share-subscription {gap:16px;flex-wrap:wrap;}
+.share-subscription-copy {min-width:0;flex:1 1 240px;}
+.share-subscription-copy p {overflow-wrap:anywhere;}
+.share-subscription-copy small {display:block;color:var(--muted);font-size:11px;margin-top:6px;}
+.share-subscription-actions {display:flex;align-items:center;gap:12px;}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {groupLibrary} from '../../electron/core/identification.mjs';
+import {groupLibrary,identifyLibrary} from '../../electron/core/identification.mjs';
 import {versionKey} from '../../electron/core/versions.mjs';
 
 const root = process.env.CLOUDREEL_PACKAGE_ROOT || fileURLToPath(new URL('../../', import.meta.url));
@@ -179,6 +179,32 @@ app.whenReady().then(async()=>{
   await js("document.querySelector('[aria-label=\"影片更多操作\"]').click()");await wait(50);
   await js("Array.from(document.querySelectorAll('[role=menuitem]')).find(b=>b.textContent==='从头播放').click()");await wait(160);
   assert.deepEqual(calls.filter(call=>call.method==='player:play').at(-1).payload,{id:film4k.id,fromBeginning:true});
+  await js("document.querySelector('.back-link').click()"); await wait(130);
+  for(const [index,edition] of ['正片','正片','加更','还有加更'].entries()){
+    const item=make('v'+index,index<2?4:0,index<2?index+1:136+index);
+    item.title=item.seriesTitle='测试综艺';item.catalog={...catalog,id:'variety',title:item.title};
+    item.variety={season:4,issue:1,part:index===0?'上':index===1?'下':undefined,edition,category:index<2?'正片':'加更'};
+    state.items.push(item);
+  }
+  const legacy=make('legacy',4,undefined);
+  Object.assign(legacy,{title:'测试综艺',catalog:state.items.at(-1).catalog,filename:'测试综艺.S4.第1期上.mp4',mediaType:'episode',identificationLocked:true,metadataLocked:true});
+  delete legacy.episodeMetadata;
+  const varietyItems=state.items.filter(i=>i.variety);
+  for(const item of varietyItems){item.identificationLocked=true;item.mediaType='variety';}
+  identifyLibrary([legacy,...varietyItems]);state.items.unshift(legacy);
+  send();await wait(120);
+  await js("Array.from(document.querySelectorAll('.nav-item')).find(b=>b.querySelector('span')?.textContent==='综艺').click()");await wait(240);
+  assert.equal(await js("document.querySelectorAll('.collection-poster').length"),1);
+  await open();
+  assert.match(await selectedLabel(),/第 4 季 · 第1期（上）/);
+  assert.equal(await js("document.querySelectorAll('.episode-card').length"),2);
+  assert.equal(await js("document.querySelectorAll('.version-select option').length"),2);
+  assert.equal(await js("document.querySelector('.episode-grid').textContent.includes('undefined')"),false);
+  await choose(1);assert.match(await selectedLabel(),/第1期（下）/);
+  await js("document.querySelectorAll('.season-actions .watch-tabs button')[1].click()");await wait(120);
+  assert.match(await selectedLabel(),/第 4 季 · 第1期 · 加更/);
+  await choose(1);assert.match(await selectedLabel(),/还有加更/);
+  assert.equal(await js("document.querySelector('.season-actions select')"),null);
   assert.equal(BrowserWindow.getAllWindows().some(view=>view.isVisible()),false);
   console.log(JSON.stringify({firstEpisodeDefault:true,resumeEntryEpisodeAndSeason:true,selectionDoesNotPlay:true,selectedMediaAndVersion:true,seasonSelection:true,twoLineSynopsis:true,synopsisDialogWithoutReflow:true,selectedPlayback:true,visibleWindowsOpened:0}));
   window.destroy();app.quit();

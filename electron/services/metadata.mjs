@@ -1,3 +1,4 @@
+import {broadcast, matchBroadcast, varietyIdentity} from '../core/variety.mjs';
 import { normalizeTitle, baseSeriesTitle, catalogTitle, identifyLibrary, groupLibrary } from '../core/identification.mjs';
 import { mergeLocalized, mergeLocalizedSeason, needsTranslation } from '../core/localization.mjs';
 import { metadataNetworkError } from './desktop-network.mjs';
@@ -158,7 +159,7 @@ export class MetadataService {
       if (!this.configured()) throw new Error('请先在设置中填写 TMDB Token。');
       const type = selection.kind === 'episode' ? 'tv' : 'movie';
       const data = await this.localized(`/${type}/${selection.id}`, { append_to_response: 'credits,external_ids' }, false, {signal});
-      catalog = { source: 'tmdb', id: String(data.id), kind: selection.kind, title: data.title ?? data.name, originalTitle: data.original_title ?? data.original_name, year: year(data.release_date ?? data.first_air_date), overview: data.overview, posterUrl: image(data.poster_path), backdropUrl: image(data.backdrop_path, 'w1280'), rating: data.vote_average, genres: data.genres?.map(genre => genre.name), runtime: data.runtime ?? data.episode_run_time?.[0], imdb: data.imdb_id ?? data.external_ids?.imdb_id, cast: data.credits?.cast?.slice(0, 10).map(person => ({ name: person.name, character: person.character })), director: data.credits?.crew?.find(person => person.job === 'Director')?.name ?? data.created_by?.map(person => person.name).join('、'), seasons: data.seasons?.map(season => ({ number: season.season_number, name: season.name, episodeCount: season.episode_count })), episodeCount: data.number_of_episodes, tagline: data.tagline, homepage: data.homepage };
+      catalog = { source: 'tmdb', id: String(data.id), kind: selection.kind, title: data.title ?? data.name, originalTitle: data.original_title ?? data.original_name, year: year(data.release_date ?? data.first_air_date), overview: data.overview, posterUrl: image(data.poster_path), backdropUrl: image(data.backdrop_path, 'w1280'), rating: data.vote_average, genres: data.genres?.map(genre => genre.name), runtime: data.runtime ?? data.episode_run_time?.[0], imdb: data.imdb_id ?? data.external_ids?.imdb_id, cast: data.credits?.cast?.slice(0, 10).map(person => ({ name: person.name, character: person.character })), director: data.credits?.crew?.find(person => person.job === 'Director')?.name ?? data.created_by?.map(person => person.name).join('、'), seasons: data.seasons?.map(season => ({ number: season.season_number, name: season.name, airDate:season.air_date, episodeCount: season.episode_count })), episodeCount: data.number_of_episodes, tagline: data.tagline, homepage: data.homepage };
     } else if (selection.source === 'tvmaze') {
       const data = await this.request(`https://api.tvmaze.com/shows/${selection.id}?embed=cast`, false, {signal});
       catalog = { source: 'tvmaze', id: String(data.id), kind: 'episode', title: data.name, originalTitle: data.name, year: year(data.premiered), overview: strip(data.summary), posterUrl: data.image?.original, rating: data.rating?.average, genres: data.genres, runtime: data.averageRuntime, imdb: data.externals?.imdb, cast: data._embedded?.cast?.slice(0, 10).map(entry => ({ name: entry.person.name, character: entry.character.name })) };
@@ -207,6 +208,59 @@ export class MetadataService {
       // Optional title artwork must never discard an otherwise complete match.
     }
   }
+  async seasonRows(id, items, seasons, signal) {
+    const needed=new Set();
+    for(const item of items) {
+      const v=item.variety;
+      if(!v || item.episode || v.season || !v.date) needed.add(item.season??1);
+      else {
+        const eligible=seasons?.filter(s=>s.number && s.airDate && s.airDate<=v.date).sort((a,b)=>b.airDate.localeCompare(a.airDate));
+        needed.add(eligible?.[0]?.number ?? item.season ?? 1);
+      }
+      if(v && !item.episode && v.category!=='正片')needed.add(0);
+    }
+    const rows=[];
+    await mapConcurrent([...needed],2,async season=>{
+      try {
+        const data=await this.localized('/tv/'+id+'/season/'+season,{},true,{signal});
+        for(const row of data.episodes??[])rows.push({...row,season_number:season,broadcast:broadcast(row.name??'')});
+      } catch {signal?.throwIfAborted();}
+    },signal);
+    return rows;
+  }
+  async namingRows(work,files,season) {
+    if(!this.configured() || !work.selection?.id || !files.length)return [];
+    const items=files.map(file=>varietyIdentity(file,work.title,season??work.season));
+    const signal=AbortSignal.timeout(15000);
+    try {
+      const catalog=await this.detail(work.selection,{signal,images:false});
+      return await this.seasonRows(catalog.id,items,catalog.seasons,signal);
+    } catch {return [];}
+  }
+  async fillEpisodes(targets,catalog,current,signal) {
+    if(catalog.source!=='tmdb'||catalog.kind!=='episode'||!targets.length)return;
+    const episodes=await this.seasonRows(catalog.id,targets,catalog.seasons,signal);
+    const rows=[];
+    for(const item of targets.filter(current)){
+      const episode=matchBroadcast(item,episodes);
+      if(!episode)continue;
+      if(item.variety) {
+        item.variety.shared=Boolean(item.variety.part&&!episode.broadcast.part);
+        item.season=episode.season_number;item.episode=episode.episode_number;
+      }
+      const previous=item.episodeMetadata;
+      const details={title:episode.name,overview:episode.overview,airDate:episode.air_date,runtime:episode.runtime,tmdbId:episode.id,
+        still:previous?.tmdbId===episode.id?previous.still:undefined};
+      item.episodeMetadata=details;
+      rows.push({item,details,url:image(episode.still_path,'w300')});
+    }
+    this.publish();
+    await mapConcurrent(rows,4,async ({item,details,url})=>{
+      if(!current(item)||!url||details.still)return;
+      const still=await this.artwork.cache(url,{signal});
+      if(still&&current(item)&&item.episodeMetadata===details){details.still=still;this.publishLater();}
+    },signal);
+  }
   async apply(ids, selection, manual = false, {signal} = {}) {
     const catalog = await this.detail(selection, {signal, images: false});
     signal?.throwIfAborted();
@@ -230,6 +284,7 @@ export class MetadataService {
       attached.set(item, item.catalog);
       item.title = catalog.kind === 'episode' ? baseSeriesTitle(catalogTitle(item, catalog)) : catalogTitle(item, catalog); item.kind = catalog.kind;
       item.year = catalog.year ?? item.year; if (item.kind === 'episode') { item.seriesTitle = item.title; item.season ??= 1; }
+      if (catalog.kind==='movie') delete item.variety;
       if (manual) { item.identificationLocked = true; item.metadataLocked = true; }
     }
     const current = item => !signal?.aborted && (manual || !this.cancelled) && item.catalog === attached.get(item) && this.store.data.items.includes(item);
@@ -241,30 +296,7 @@ export class MetadataService {
         if (value) {for (const item of targets.filter(current)) item.catalog[key] = value; catalog[key] = value; this.publishLater();}
       }));
     };
-    const episodes = async () => {
-      if (catalog.source !== 'tmdb' || catalog.kind !== 'episode') return;
-      await mapConcurrent([...new Set(targets.map(item => item.season ?? 1))], 2, async season => {
-        if (!manual && this.cancelled) return;
-        try {
-          const data = await this.localized(`/tv/${catalog.id}/season/${season}`, {}, true, {signal});
-          const rows = [];
-          for (const item of targets.filter(entry => current(entry) && (entry.season ?? 1) === season)) {
-            const episode = data.episodes?.find(entry => entry.episode_number === item.episode);
-            if (!episode) continue;
-            const previous = item.episodeMetadata;
-            const details = {title: episode.name, overview: episode.overview, airDate: episode.air_date, runtime: episode.runtime, tmdbId: episode.id,
-              still: previous?.tmdbId === episode.id ? previous.still : undefined};
-            item.episodeMetadata = details; rows.push({item, details, url: image(episode.still_path, 'w300')});
-          }
-          this.publish();
-          await mapConcurrent(rows, 4, async ({item, details, url}) => {
-            if (!current(item)) return;
-            const still = await this.artwork.cache(url, {signal});
-            if (still && current(item) && item.episodeMetadata === details) {details.still = still; this.publishLater();}
-          }, signal);
-        } catch { signal?.throwIfAborted(); /* A missing season must not discard the matched show. */ }
-      }, signal);
-    };
+    const episodes = () => this.fillEpisodes(targets,catalog,current,signal);
     try { const results = await Promise.allSettled([artwork(), episodes(), this.titleArt(ids, {signal, refresh: true})]); const failure = results.find(result => result.status === 'rejected'); if (failure) throw failure.reason; }
     finally {
       if (!signal?.aborted && (manual || !this.cancelled)) {for (const item of targets.filter(current)) delete item.catalog.pending; delete catalog.pending; this.publish();}
@@ -306,7 +338,9 @@ export class MetadataService {
     this.running = true; this.cancelled = false;
     const controller = new AbortController(); this.controller = controller; const signal = controller.signal;
     identifyLibrary(this.store.data.items); this.store.persist();
-    const groups = groupLibrary(this.store.data.items).filter(group => this.configured() && (refresh || titleArtDue(group.catalog)) && group.catalog?.source === 'tmdb'
+    const missing=item=>item.kind==='episode' && (!item.episodeMetadata || item.catalog?.pending || /^第\s*\d+\s*集$/.test(item.episodeMetadata.title??'') && !item.episodeMetadata.overview);
+    const byId=new Map(this.store.data.items.map(item=>[item.id,item]));
+    const groups = groupLibrary(this.store.data.items).filter(group => this.configured() && (refresh || titleArtDue(group.catalog) || group.itemIds.some(id=>missing(byId.get(id)))) && group.catalog?.source === 'tmdb'
       || !group.itemIds.some(id => this.store.item(id).metadataLocked) && (refresh || !group.catalog || group.catalog.pending || this.configured() && group.catalog.source !== 'tmdb'));
     this.progress = { running: true, background, done: 0, total: groups.length, matched: 0, failed: 0, current: '', error: null }; this.notify();
     const active = new Set();
@@ -318,8 +352,11 @@ export class MetadataService {
           const item = this.store.item(group.itemIds[0]);
           const locked = group.itemIds.some(id => this.store.item(id).metadataLocked);
           if (group.catalog?.source === 'tmdb' && this.configured() && (locked || !refresh && !group.catalog.pending)) {
-            // Upgrade existing and manually locked matches without re-searching,
-            // touching their text/episodes, or altering progress and identities.
+            // Preserve manual series matches; fill only missing broadcast records.
+            const targets=group.itemIds.map(id=>byId.get(id)).filter(missing);
+            for(const target of targets)if(target.catalog?.pending&&!group.catalog.pending)target.catalog=structuredClone(group.catalog);
+            const attached=new Map(targets.map(target=>[target,target.catalog]));
+            await this.fillEpisodes(targets,group.catalog,target=>!signal.aborted && target.catalog===attached.get(target) && this.store.data.items.includes(target),signal);
             await this.titleArt(group.itemIds, {signal, refresh}); this.progress.matched++;
           } else if (group.catalog?.source === 'tmdb' && this.configured()) {
             // A refresh already knows the identity; searching the title again

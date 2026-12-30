@@ -62,18 +62,19 @@ export class SyncService {
     })().finally(() => {this.pulling = null; this.notify();});
     this.notify(); return this.pulling;
   }
-  eligible(item) { return Boolean(this.store.data.settings.autoSync && this.store.data.secrets.traktToken && item.metadata?.ids?.trakt); }
+  eligible(item) { return Boolean(!item.variety?.shared && this.store.data.settings.autoSync && this.store.data.secrets.traktToken && item.metadata?.ids?.trakt); }
   async markWatched({ids, watched}) {
     if (!Array.isArray(ids) || !ids.length || ids.length > 20000 || ids.some(id => typeof id !== 'string') || typeof watched !== 'boolean') throw new Error('请选择有效的影片和观看状态。');
     const selected = [...new Set(ids)].map(id => this.store.item(id));
-    const targets = selected.map(watchTarget), connected = Boolean(this.store.data.secrets.traktToken);
+    const localOnly=item=>item.variety && (item.variety.shared || !item.episode);
+    const targets = selected.filter(item=>!localOnly(item)).map(watchTarget), connected = Boolean(targets.length && this.store.data.secrets.traktToken);
     if (connected && targets.some(target => !target)) throw new Error('请先为所选影片匹配 TMDB 或 Trakt 资料，再同步观看状态。');
     const keys = new Set(targets.filter(Boolean).map(watchTargetKey));
     const entries = this.store.data.items.filter(item => ids.includes(item.id) || (() => {const target = watchTarget(item); return target && keys.has(watchTargetKey(target));})());
     if (entries.some(item => item.id === this.activeItem())) throw new Error('请先退出该影片的播放，再修改观看状态。');
     const at = new Date().toISOString(), jobId = connected ? crypto.randomUUID() : undefined;
     this.pullRevision++; this.histories.clear();
-    for (const item of entries) setLocalWatchState(item, watched, at, jobId);
+    for (const item of entries) setLocalWatchState(item, watched, at, localOnly(item)?undefined:jobId);
     this.store.data.pending = this.store.data.pending.filter(job => !entries.some(item => item.id === job.itemId));
     if (connected) {
       this.store.data.watchPending ??= [];
@@ -84,7 +85,7 @@ export class SyncService {
         job.itemIds = job.itemIds.filter(id => !entries.some(item => item.id === id));
       }
       this.store.data.watchPending = this.store.data.watchPending.filter(job => job.targets.length);
-      this.store.data.watchPending.push({id: jobId, itemIds: entries.map(item => item.id), targets: [...new Map(targets.map(target => [watchTargetKey(target), target])).values()], watched, at});
+      this.store.data.watchPending.push({id: jobId, itemIds: entries.filter(item=>!localOnly(item)).map(item => item.id), targets: [...new Map(targets.map(target => [watchTargetKey(target), target])).values()], watched, at});
     }
     this.store.persist(); this.notify();
     if (this.flushing) await this.flushing;

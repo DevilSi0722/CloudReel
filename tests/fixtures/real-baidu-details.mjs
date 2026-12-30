@@ -41,7 +41,10 @@ app.whenReady().then(async()=>{
   window=new BrowserWindow({show:false,width:1440,height:1000,webPreferences:{preload:path.join(root,'electron/preload.cjs'),contextIsolation:true,nodeIntegration:false,backgroundThrottling:false,offscreen:true}});
   for(const method of ['show','showInactive','focus'])window[method]=()=>{throw new Error('visibility prohibited');};
   host=new NativeVideoHost(()=>window,()=>1);host.layout({x:0,y:0,width:1440,height:1000});
-  const snapshot=()=>({settings:store.data.settings,items:store.data.items,collections:groupLibrary(store.data.items),accounts:{baidu:{connected:true},trakt:{connected:false}},mediaProbes:probe?.states??{},scan:{running:false},scrape:{running:false},logs:[],pendingCount:0,runtime:{desktop:true,playerOverlay:true,version:'0.3.18'},player:player?.status()??null});
+  const assistant=process.env.CLOUDREEL_VERIFY_ASSISTANT==='1'?{settings:{enabled:true},turns:[{
+    id:'acceptance',text:'播放已入库的选集',steps:[],status:'done',message:'已在片库中',itemId:second.id
+  }]}:undefined;
+  const snapshot=()=>({assistant,settings:store.data.settings,items:store.data.items,collections:groupLibrary(store.data.items),accounts:{baidu:{connected:true},trakt:{connected:false}},mediaProbes:probe?.states??{},scan:{running:false},scrape:{running:false},logs:[],pendingCount:0,runtime:{desktop:true,playerOverlay:true,version:'0.3.18'},player:player?.status()??null});
   const notify=()=>{if(window && !window.isDestroyed())window.webContents.send('cloudreel:state',snapshot());};
   login=createBaiduLogin(store,notify,()=>window);stage='session restore';await login.restore();if(!login.service.connected)throw new Error('session unavailable');
   const resolveMpv=()=>discoverMpv('',resources,root);
@@ -92,8 +95,18 @@ app.whenReady().then(async()=>{
   await until(()=>player.session?.item.id===second.id && player.session?.position>1 && player.session?.videoParams && player.session?.videoTarget,60000);
   if(playRequests.at(-1)!==second.id)throw new Error('wrong continued playback file');
   await player.stop();
+  if(assistant){
+    stage='assistant play';
+    await until(()=>js("document.querySelector('.ai-trigger')!==null"));
+    await js("document.querySelector('.ai-trigger').click()");
+    await until(()=>js("document.querySelector('.ai-result .primary')!==null"));
+    await js("document.querySelector('.ai-result .primary').click()");
+    await until(()=>player.session?.item.id===second.id && player.session?.position>1 && player.session?.videoParams && player.session?.videoTarget,60000);
+    if(playRequests.at(-1)!==second.id)throw new Error('wrong assistant playback file');
+    await player.stop();
+  }
   if(BrowserWindow.getAllWindows().some(view=>view.isVisible()))throw new Error('visible window');
-  console.log('REAL_PLAYBACK_RESULT '+JSON.stringify({passed:true,detailsSelection:true,resumeEntryAndPlayback:true,productionSessionRelayPlayer:true,selectionDoesNotPlay:true,selectedMediaAndPlayback:true,sources:results,traktWrites:0,visibleWindowsOpened:0}));
+  console.log('REAL_PLAYBACK_RESULT '+JSON.stringify({passed:true,assistantPlayback:Boolean(assistant),detailsSelection:true,resumeEntryAndPlayback:true,productionSessionRelayPlayer:true,selectionDoesNotPlay:true,selectedMediaAndPlayback:true,sources:results,traktWrites:0,visibleWindowsOpened:0}));
   probe.cancel();login.close();host.destroy();window.destroy();app.quit();
 }).catch(async()=>{
   console.log('REAL_PLAYBACK_RESULT '+JSON.stringify({passed:false,stage,detailsSelection:true,playbackRequests:playRequests.length,probeErrors:probe?Object.values(probe.states).filter(status=>status.error).length:0}));

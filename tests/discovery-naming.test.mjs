@@ -16,6 +16,7 @@ const until=async check=>{for(let i=0;i<200;i++){if(check())return;await new Pro
 test('site facts distinguish season-specific series, movies, years and original titles',()=>{
   const work=discoveryWork({heading:'硅谷 第四季 Silicon Valley Season 4',workTitle:'硅谷 第四季',facts:'首播: 2017-04-23(美国) 集数: 10'});
   assert.equal(work.title,'硅谷');assert.equal(work.originalTitle,'Silicon Valley');assert.equal(work.season,4);assert.equal(work.kind,'episode');
+  assert.equal(discoveryWork({heading:'雷神4：爱与雷霆',facts:'首播: 2022-07-06 集数: 1 单集片长: 119分钟'}).kind,'movie');
   const movie=discoveryWork({heading:'1917',workTitle:'1917',facts:'上映日期: 2019-12-25 集数: 1'});
   assert.equal(movie.title,'1917');assert.equal(movie.year,2019);assert.equal(movie.kind,'movie');
   assert.equal(discoveryWork({heading:'连载中',facts:'首播：2026-01-01 集数：待定'}).kind,'episode');

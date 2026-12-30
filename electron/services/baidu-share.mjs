@@ -129,7 +129,7 @@ export class BaiduShareService {
     if (!Array.isArray(fsIds) || !fsIds.length || fsIds.length > 1000 || fsIds.some(value => !id(value) || !entry.files.has(String(value)))) throw new Error('请选择分享中的文件或文件夹。');
     return [...new Set(fsIds.map(String))].map(value => entry.files.get(value)).filter(file => !fsIds.some(other => {const parent = entry.files.get(String(other));return parent?.isdir && parent.fs_id !== file.fs_id && file.path.startsWith(parent.path + '/');}));
   }
-  async selectedFiles(handle,selected) {
+  async selectedFiles(handle,selected,signal) {
     const entry=this.entry(handle);entry.trees??=new Map();const key=selected.map(file=>file.fs_id).sort().join(',');
     if(entry.trees.has(key))return entry.trees.get(key);
     const result=[...selected.filter(file=>!file.isdir)],queue=selected.filter(file=>file.isdir).map(file=>file.path),seen=new Set();
@@ -137,6 +137,7 @@ export class BaiduShareService {
       const directory=queue.shift();if(seen.has(directory))continue;seen.add(directory);
       if(seen.size>200||result.length>5000)throw new Error('所选文件过多，请分批保存并命名。');
       for(let page=1;page<=100;page++) {
+        signal?.throwIfAborted();
         const listing=await this.list({handle,directory,page});
         for(const file of listing.files){if(file.path.slice(0,file.path.lastIndexOf('/'))!==directory)throw new Error('分享文件路径异常。');if(file.isdir)queue.push(file.path);else result.push(file);}
         if(!listing.hasMore)break;
@@ -180,7 +181,7 @@ export class BaiduShareService {
     const plan=await this.plan(await this.selectedFiles(handle,selected),entry.work,season);
     return {total:plan.length,renamed:plan.filter(value=>!value.reason&&value.name!==value.original).length,skipped:plan.filter(value=>value.reason).length,files:plan.map(({original,name,reason,sourcePath})=>({original,name,reason,directory:sourcePath.slice(0,sourcePath.lastIndexOf('/'))||'/'}))};
   }
-  async transfer({handle,fsIds,target,mount = true,autoRename = false,season,createFolder,subscribe = false,content = 'all',directory = '/'}) {
+  async transfer({handle,fsIds,target,mount = true,autoRename = false,season,createFolder,subscribe = false,content = 'all',directory = '/'},{expectedAccount}={}) {
     if (!this.web.connected) throw new Error('请先登录百度网盘。');
     const reservation=randomUUID();
     let queued=false;
@@ -193,6 +194,7 @@ export class BaiduShareService {
       const variables=await this.web.sessionVariables();
       if (!id(variables.uk) || !variables.bdstoken) throw new Error('请重新登录百度网盘后保存。');
       const account=String(variables.uk);
+      if(expectedAccount && (expectedAccount!==account || info.path!==target.path))throw new Error('百度账号或保存位置发生变化，请重新查找。');
       if ((autoRename || subscribe) && !entry.work?.title) throw new Error('未读取到作品信息，请重新打开资源。');
       const explicitPlacement=createFolder!==undefined;
       createFolder=selected.length>0 && (createFolder ?? autoRename);

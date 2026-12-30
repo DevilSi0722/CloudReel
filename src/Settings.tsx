@@ -1,3 +1,5 @@
+import {AssistantSettingsForm} from './Assistant';
+import {Sparkles} from 'lucide-react';
 import {rootType} from '../electron/core/variety.mjs';
 import {useRef, useState, type ReactNode, type RefObject} from 'react';
 import {Check, ChevronDown, Cloud, Film, Folder, Gauge, LoaderCircle, Plus, RefreshCw, Settings2, SlidersHorizontal, Trash2} from 'lucide-react';
@@ -32,6 +34,9 @@ export default function Settings({state, run, connectBaidu, connectTrakt, metada
     </section>
     <h3 className="group-label">更多偏好</h3>
     <div className="settings-sections">
+      {state.assistant && <SettingsSection title="AI 助手" description="模型服务、选源偏好与自动保存" icon={<Sparkles size={20} />} status={state.assistant.settings.enabled?'已启用':'未启用'}>
+        <AssistantSettingsForm settings={state.assistant.settings} run={run}/>
+      </SettingsSection>}
       <SettingsSection title="播放偏好" description="音轨、字幕与默认倍速" icon={<Gauge size={20} />} status={`${state.playbackDefaults?.speed ?? 1}×`}><PlaybackSettings state={state} run={run} /></SettingsSection>
       {!!state.shareSubscriptions?.length && <SettingsSection title="分享订阅" description="管理从发现页订阅的百度网盘分享" icon={<Cloud size={20} />} status={`${state.shareSubscriptions.length} 项`}>
         <ShareSubscriptions state={state} run={run} />

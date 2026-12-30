@@ -14,7 +14,7 @@ export function discoveryWork(snapshot) {
   const season=namedSeason(heading),episodes=Number(text.match(/集数\s*[:：]\s*(\d+)/)?.[1])||undefined;
   const year=Number(text.match(/(?:首播|上映日期|上映时间)\s*[:：]\s*((?:19|20)\d{2})/)?.[1])||undefined;
   const variety=/(?:类型|分類|分类)\s*[:：][^：:]{0,90}(?:综艺|綜藝|真人秀|脱口秀)|期数\s*[:：]\s*\d+/.test(text);
-  const seriesPremiere=/首播\s*[:：]/.test(text) && !/上映(?:日期|时间)\s*[:：]/.test(text);
+  const seriesPremiere=episodes!==1 && /首播\s*[:：]/.test(text) && !/上映(?:日期|时间)\s*[:：]/.test(text);
   const kind=variety||season!==undefined||episodes>1||seriesPremiere?'episode':'movie';
   const title=kind==='episode'?baseSeriesTitle(local):local;
   const original=heading.startsWith(local)?heading.slice(local.length).trim():'';
@@ -42,7 +42,7 @@ export function varietyStem(title,item) {
   return [title,code,season===0&&v.season?'第'+v.season+'季':'',v.shared&&v.part&&!v.part.startsWith('Part')?'Part'+({上:1,中:2,下:3})[v.part]:'',label,v.date].filter(Boolean).join('.');
 }
 
-export function namingPlan(files,work,{season,rows=[]}={}) {
+export function namingPlan(files,work,{season,rows=[],matchesAlias}={}) {
   if(season!==undefined&&!saneNumber(season,0,99))throw new Error('季数需要在 0 至 99 之间。');
   const title=safeName(work?.title),plans=[];
   const supported=title&&['movie','episode'].includes(work?.kind);
@@ -71,7 +71,7 @@ export function namingPlan(files,work,{season,rows=[]}={}) {
     else if(excluded(file)||collection(file))reason='合集或附加内容保留原名';
     else if(work.kind==='episode'){const result=discoveryEpisode(file,work,season);identity=result.identity;reason=result.reason||'';}
     else if(/S\d{1,2}[ ._-]*E\d{1,3}|第[零一二三四五六七八九十\d]+集/i.test(file.server_filename))reason='疑似剧集，保留原名';
-    else if(features.length>1&&![work.title,work.originalTitle].filter(Boolean).some(value=>normalizeTitle(file.server_filename).includes(normalizeTitle(value))))reason='包含多个影片，保留原名';
+    else if(features.length>1&&!matchesAlias?.(file.server_filename)&&![work.title,work.originalTitle].filter(Boolean).some(value=>normalizeTitle(file.server_filename).includes(normalizeTitle(value))))reason='包含多个影片，保留原名';
     else identity={};
     const extension=path.posix.extname(file.server_filename);
     const stem=identity?.variety?varietyStem(title,identity):work?.kind==='episode'&&identity?`${title} - S${String(identity.season).padStart(2,'0')}E${String(identity.episode).padStart(2,'0')}`:title+(saneNumber(work?.year,1800,2199)?` (${work.year})`:'');

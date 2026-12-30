@@ -6,7 +6,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 const root=process.env.CLOUDREEL_PACKAGE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 app.setName('CloudReel-Discovery-UI');app.setPath('userData',process.env.CLOUDREEL_TEST_DIRECTORY);
 let window,provider,liveCatalog;
-const state={settings:{baiduMode:'web',autoSync:false,autoScrape:false},accounts:{baidu:{connected:true,mode:'web',profile:{}},trakt:{connected:false}},items:[],collections:[],logs:[],pendingCount:0,scrape:{running:false},scan:{running:false},scanRoots:[],discoveryTransfers:[],runtime:{desktop:true,version:'0.3.26',mpvReady:true},player:null};
+const state={settings:{baiduMode:'web',autoSync:false,autoScrape:false},accounts:{baidu:{connected:true,mode:'web',profile:{}},trakt:{connected:false}},items:[],collections:[],logs:[],pendingCount:0,scrape:{running:false},scan:{running:false},scanRoots:[],discoveryTransfers:[],runtime:{desktop:true,version:'0.4.0',mpvReady:true},player:null};
 state.scanRoots=[
   {id:'movie',source:'baidu',enabled:true,path:'/infuse电影',fsId:'301'},
   {id:'show',source:'baidu',enabled:true,path:'/infuse电视剧'}

@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.3.26-899cc4?style=flat-square" alt="Version 0.3.26" />
+  <img src="https://img.shields.io/badge/version-0.4.0-899cc4?style=flat-square" alt="Version 0.4.0" />
   <img src="https://img.shields.io/badge/platform-Windows_x64-64748b?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Node.js-24_LTS-64748b?style=flat-square" alt="Node.js 24 LTS" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT License" /></a>
@@ -34,6 +34,7 @@ CloudReel（云映）是一款开源的 Windows 影视客户端。通过应用�
 | | 体验 |
 | :--- | :--- |
 | **云端直连** | 应用内登录百度网盘、读取目录、播放原文件，无需手动配置百度开发者应用。 |
+| **AI 助手** | [接入自定义模型](docs/AI-ASSISTANT.md)，用一句话搜索、筛选并保存电影或单季剧集。支持按画质、字幕和编码选源，自动整理入库。 |
 | **发现片源** | 在原生 SeedHub 发现页浏览近期热门、搜索作品、自动续载，按网盘来源筛选资源；保存时预览并规范电影、剧集与字幕命名，加入片库并自动获取资料。 |
 | **综艺** | 在影视目录中选择媒体类型，识别期数、播出日期、上中下及加更。按 TMDB 正片与特别篇的实际编号规范命名；缺少可靠对应关系时保留原名。 |
 | **网盘文件管理** | 在已挂载目录中多选视频与字幕，预览后批量规范命名、替换文字或添加前后缀；支持整文件夹删除，已删除片源自动退出片库展示，保留资料与观看记录。 |
@@ -116,8 +117,8 @@ TMDB 可在 [API 设置](https://www.themoviedb.org/settings/api) 中申请；�
 完成快速开始中的运行库和服务配置后，执行 `npm run dist`，产物位于：
 
 ```text
-release/CloudReel-Setup-0.3.26-win-x64.exe
-release/CloudReel-Setup-0.3.26-win-x64.exe.blockmap
+release/CloudReel-Setup-0.4.0-win-x64.exe
+release/CloudReel-Setup-0.4.0-win-x64.exe.blockmap
 release/latest.yml
 ```
 

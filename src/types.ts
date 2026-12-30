@@ -22,7 +22,16 @@ export type Settings = { baiduMode: 'web' | 'oauth'; baiduClientId: string; trak
 export type MediaTrackInfo = {codec: string; lang: string; title: string; channels: string; sampleRate?: number; selected: boolean};
 export type PlaybackDefaults = {audioLanguage: string; subtitleLanguage: string; speed: number; subtitleDelay: number; subtitleSize: number; subtitleFont: string; rememberPlayback: boolean; skipIntro?: 'manual' | 'auto' | 'off'};
 export type ScanRoot = {mediaType?:'auto'|'episode'|'movie'|'variety';id: string; source: 'local' | 'baidu'; path: string; fsId?: string; enabled: boolean; lastScannedAt?: string; count?: number; error?: string | null};
+export type AssistantSettings = {
+  enabled:boolean; baseUrl:string; model:string; hasKey:boolean; quality:string;
+  chinese:boolean; hevc:boolean; confirm:boolean;
+};
+export type AssistantTurn = {
+  id:string; text:string; steps:string[]; status:'running'|'done'|'choice'|'error';
+  message:string; options?:string[]; itemId?:string; canStop?:boolean;
+};
 export type AppState = {
+  assistant?: {settings:AssistantSettings; turns:AssistantTurn[]};
   update?: AppUpdate;
   fileTask?: {running: boolean; cancelling?: boolean; action?: 'rename' | 'delete'; done: number; total: number};
   discoveryTransfers?: TransferTask[];

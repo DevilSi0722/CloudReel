@@ -27,6 +27,7 @@ import {UPDATE_RELEASES} from './services/app-updater.mjs';
 import {AppShutdown} from './services/app-shutdown.mjs';
 import {bindPlayerKeyboard} from './services/player-keyboard.mjs';
 import {BaiduQuotaMonitor} from './services/baidu-quota.mjs';
+import {Assistant} from './services/assistant.mjs';
 import {DiscoveryService} from './services/discovery.mjs';
 import {DiscoveryBrowser} from './services/discovery-browser.mjs';
 import {BaiduShareService} from './services/baidu-share.mjs';
@@ -64,7 +65,7 @@ else {
     state.accounts.trakt.configured = trakt.configured();
     Object.assign(state.accounts.trakt, traktLogin.status());
     state.accounts.trakt.sync = sync.status();
-    return { ...state, update: updates?.status(), fileTask: fileManager.status(), discoveryTransfers: transfers.status(), shareSubscriptions: transfers.subscriptions.status(), collections: groupLibrary(store.data.items), scrape: metadata.status(), player: player.status(), scan: scanner.state, mediaProbes: mediaProbe.states, runtime: { mpvReady: Boolean(resolveMpv()), version: app.getVersion(), desktop: true, playerOverlay: true, windowChrome: process.platform === 'win32', fullscreen: Boolean(window?.isFullScreen()) } };
+    return { ...state, assistant:assistant.snapshot(), update: updates?.status(), fileTask: fileManager.status(), discoveryTransfers: transfers.status(), shareSubscriptions: transfers.subscriptions.status(), collections: groupLibrary(store.data.items), scrape: metadata.status(), player: player.status(), scan: scanner.state, mediaProbes: mediaProbe.states, runtime: { mpvReady: Boolean(resolveMpv()), version: app.getVersion(), desktop: true, playerOverlay: true, windowChrome: process.platform === 'win32', fullscreen: Boolean(window?.isFullScreen()) } };
   };
   let notifyTimer;
   const notify = () => {
@@ -130,6 +131,12 @@ else {
     begin: async () => {scanner.suspended = true; mediaProbe.cancel(); metadata.cancel(); await metadata.activeRun;},
     end: () => {scanner.suspended = false; scrapeLater(false, true);}
   });
+  const assistant = new Assistant({
+    store, discovery, transfers, metadata, notify,
+    account:()=>usingWebBaidu() && webLogin.service.connected && store.data.baiduWebProfile?.uk,
+    blocked:()=>quitting || updates?.installing || fileManager.busy || transfers.busy,
+    quota:()=>quotaMonitor.changed()
+  });
   updates=createAppUpdater({app,testChannel,notify,
     blocked:()=>Boolean(quitting||player.session||player.opening||scanner.state.running||transfers.busy||fileManager.busy||sync.flushing||sync.pulling),
     prepare:async()=>{scanner.suspended=true;metadata.cancel();await metadata.activeRun;store.persist();},
@@ -158,6 +165,12 @@ else {
     'update:check':()=>updates.check(),
     'update:install':()=>updates.install(),
     'update:releases':()=>openExternal(UPDATE_RELEASES),
+    'assistant:models':input=>assistant.provider.models(input),
+    'assistant:test':input=>assistant.provider.test(input),
+    'assistant:save':input=>{assistant.save(input);return snapshot();},
+    'assistant:start':input=>{assistant.start(input);return snapshot();},
+    'assistant:stop':()=>assistant.stop(),
+    'assistant:clear':()=>{assistant.clear();return snapshot();},
     'discovery:catalog': input => discovery.catalog(input),
     'discovery:detail': id => discovery.detail(id),
     'discovery:preview': async input => {const url = await discovery.resolve(input?.id); return transfers.inspect(url, typeof input?.title === 'string' ? input.title : '',discovery.work(input?.id));},
@@ -379,7 +392,7 @@ else {
   app.on('window-all-closed', () => app.quit());
   let closingPlayer;
   const shutdown=new AppShutdown({app,
-    prepare:[()=>{quitting=true;clearTimeout(notifyTimer);closingPlayer=player.session;},()=>updates.stop(),()=>quotaMonitor.stop(),()=>discovery.close(),()=>transfers.close(),()=>libraryRefresh.stop(),()=>cancelAuth(),()=>webLogin.close(),()=>traktLogin.close(),()=>scanner.cancel(),()=>mediaProbe.cancel(),()=>metadata.cancel()],
+    prepare:[()=>{quitting=true;clearTimeout(notifyTimer);closingPlayer=player.session;},()=>updates.stop(),()=>quotaMonitor.stop(),()=>assistant.close(),()=>discovery.close(),()=>transfers.close(),()=>libraryRefresh.stop(),()=>cancelAuth(),()=>webLogin.close(),()=>traktLogin.close(),()=>scanner.cancel(),()=>mediaProbe.cancel(),()=>metadata.cancel()],
     cleanup:[()=>player.shutdown(),()=>thumbnails.reset(),()=>webLogin.browserSession.cookies.flushStore()],
     persist:()=>store.persist(),
     dispose:()=>{closingPlayer?.relay?.close();closingPlayer?.previousRelay?.close();closingPlayer?.socket?.destroy();if(closingPlayer?.child?.exitCode===null&&closingPlayer.child.signalCode==null)closingPlayer.child.kill();controls.destroy();videoHost.destroy();}

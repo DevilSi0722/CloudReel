@@ -16,7 +16,7 @@ app.setName('CloudReel-Preview-Acceptance');
 app.setPath('userData',process.env.CLOUDREEL_TEST_DIRECTORY);
 app.on('window-all-closed',()=>{});
 const report=value=>console.log('REAL_PLAYBACK_RESULT '+JSON.stringify(value));
-let stage='startup',discovery,shares,login,passed=0,attempts=0;
+let stage='startup',discovery,shares,login,passed=0,attempts=0,assistantPassed;
 app.whenReady().then(async()=>{
 try {
   const store=memoryStore();
@@ -50,6 +50,23 @@ try {
     return browser;
   };
   shares=new BaiduShareService({store,web:login.service,browserSession,createBrowser});
+  if(process.env.CLOUDREEL_VERIFY_ASSISTANT==='1'){
+    stage='assistant';
+    const {Assistant}=await load('services/assistant.mjs');
+    store.data.scanRoots=JSON.parse(await fs.readFile(path.join(process.env.CLOUDREEL_SOURCE_PROFILE,'state.json'),'utf8')).scanRoots;
+    shares.transfer=()=>{throw new Error('Read-only acceptance');};
+    const assistant=new Assistant({store,discovery,transfers:shares,notify:()=>{},account:()=>login.service.connected,
+      provider:{settings:()=>({enabled:true,confirm:true,quality:'2160p',chinese:true,hevc:true}),
+        interpret:async()=>({intent:{title:'雷神4',alias:'雷神4：爱与雷霆',action:'search',kind:'movie',quality:'auto',chinese:false,year:2022}})}});
+    assistant.start({text:'搜索雷神4'});
+    await assistant.active;
+    const turn=assistant.snapshot().turns.at(-1);
+    const ok=turn.status==='choice' && turn.message.startsWith('保存到');
+    report({assistant:ok,status:turn.status,steps:turn.steps.length,options:turn.options?.length,reason:ok?undefined:
+      ['匹配的电影','没有找到符合','登录','验证','网盘资源','失效','网站','请选择','目录','提取码','文件列表'].find(s=>turn.message.includes(s))});
+    assistantPassed=ok;
+    return;
+  }
   stage='catalog';
   const {movies}=await discovery.catalog();
   const seen=new Set();
@@ -76,8 +93,8 @@ try {
   }
 } catch {report({stage,failed:true});}
 finally {
-  report({attempts,passed});
+  if(assistantPassed===undefined)report({attempts,passed});
   shares?.close();discovery?.close();login?.close();
-  app.exit(passed>=2?0:1);
+  app.exit((assistantPassed??(passed>=2))?0:1);
 }
 });
